@@ -1,8 +1,8 @@
 <div align="center">
 
-<pre style="color: #FFD100; background-color: #0D0D0D; padding: 20px; border-radius: 10px; border: 1px solid #FFD100; display: inline-block; text-align: left; font-weight: bold;"> ██╗  ██╗███████╗██╗   ██╗    ██╗ ██████╗ ██║  ██║██╔════╝╚██╗ ██╔╝    ██║██╔═══██╗ ███████║█████╗   ╚████╔╝     ██║██║   ██║ ██╔══██║██╔══╝    ╚██╔╝      ██║██║▄▄ ██║ ██║  ██║███████╗   ██║       ██║╚██████╔╝ ╚═╝  ╚═╝╚══════╝   ╚═╝       ╚═╝ ╚══▀▀═╝ \[  PERFORMANCE-FIRST OS AGENT FOR iQOO  \] </pre>
+<img src="assets/banner.svg" alt="HEY IQ - Performance-First OS Agent for iQOO" width="760" />
 
-<br/>
+<br/><br/>
 
 [![Platform](https://img.shields.io/badge/Platform-Android%2013%2B-FFD100?style=flat-square&logo=android&logoColor=0D0D0D)](https://developer.android.com) [![Language](https://img.shields.io/badge/Kotlin-1.9%2B-1A1A1A?style=flat-square&logo=kotlin&logoColor=FFD100)](https://kotlinlang.org) [![UI](https://img.shields.io/badge/Jetpack%20Compose-Floating%20HUD-1A1A1A?style=flat-square&logo=jetpackcompose&logoColor=FFD100)](https://developer.android.com/jetpack/compose) [![Track](https://img.shields.io/badge/iQOO%20Builder%20Cup-Productivity%20%2F%20Open%20Innovation-FFD100?style=flat-square)](#)
 
@@ -209,6 +209,8 @@ sequenceDiagram
 
 ```text
 hey-iq/
+├── assets/
+│   └── banner.svg            # iQOO Yellow ASCII banner
 ├── app/
 │   ├── src/main/java/com/heyiq/
 │   │   ├── overlay/          # Origin-style floating pill & gaming HUD
