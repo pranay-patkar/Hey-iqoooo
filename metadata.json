@@ -1,0 +1,5 @@
+{
+  "name": "Hey iQ — Performance-First OS Agent",
+  "description": "Interactive web simulator and workbench for Hey iQ, the on-device OS agent for iQOO featuring a floating gaming overlay, sub-200ms local edge router, proactive thermal guard, and self-healing UI macro studio.",
+  "requestFramePermissions": []
+}

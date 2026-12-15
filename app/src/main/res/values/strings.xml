@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hey iQ</string>
+    <string name="camera_screen_title">Hey iQ Vision Scan</string>
+    <string name="accessibility_service_label">Hey iQ Engine</string>
+    <string name="accessibility_service_description">Allows Hey iQ to read live UI nodes, execute multi-step app actions, and replay recorded macros without leaving your foreground screen.</string>
+    <string name="pill_notification_channel_name">Hey iQ Floating Overlay</string>
+    <string name="pill_notification_title">Hey iQ Overlay Active</string>
+    <string name="pill_notification_body">Floating HUD and thermal guard are standing by.</string>
+</resources>

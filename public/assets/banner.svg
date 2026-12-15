@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 225" width="760" height="225" role="img" aria-label="HEY IQ - Performance-First OS Agent for iQOO">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111111" />
+      <stop offset="100%" stop-color="#070707" />
+    </linearGradient>
+    <filter id="glow" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="2.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Main Card -->
+  <rect x="2" y="2" width="756" height="221" rx="12" fill="url(#bgGrad)" stroke="#FFD100" stroke-width="2" />
+
+  <!-- Racing Corner Accents -->
+  <path d="M 16 2 L 60 2 L 50 8 L 16 8 Z" fill="#FFD100" />
+  <path d="M 700 217 L 744 217 L 744 223 L 710 223 Z" fill="#FFD100" />
+
+  <!-- HEY IQ ASCII Art in iQOO Yellow -->
+  <g fill="#FFD100" filter="url(#glow)" font-family="'Courier New', Consolas, 'Liberation Mono', Menlo, monospace" font-size="20" font-weight="700">
+    <text x="122" y="52" xml:space="preserve">██╗  ██╗███████╗██╗   ██╗    ██╗   ██████╗ </text>
+    <text x="122" y="76" xml:space="preserve">██║  ██║██╔════╝╚██╗ ██╔╝    ██║  ██╔═══██╗</text>
+    <text x="122" y="100" xml:space="preserve">███████║█████╗   ╚████╔╝     ██║  ██║   ██║</text>
+    <text x="122" y="124" xml:space="preserve">██╔══██║██╔══╝    ╚██╔╝      ██║  ██║▄▄ ██║</text>
+    <text x="122" y="148" xml:space="preserve">██║  ██║███████╗   ██║       ██║  ╚██████╔╝</text>
+    <text x="122" y="172" xml:space="preserve">╚═╝  ╚═╝╚══════╝   ╚═╝       ╚═╝   ╚══▀▀═╝ </text>
+  </g>
+
+  <!-- Tagline -->
+  <text x="380" y="203" text-anchor="middle" fill="#FFF3B0" font-family="'Courier New', Consolas, 'Liberation Mono', Menlo, monospace" font-size="13" font-weight="700" letter-spacing="2.5">[ iQOO PERSONAL ASSISTANT ]</text>
+</svg>
