@@ -1,6 +1,7 @@
 package com.heyiq.ui.permissions
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.heyiq.accessibility.HeyIqAccessibilityService
@@ -18,7 +20,8 @@ data class PermissionStatusSnapshot(
     val microphoneGranted: Boolean = false,
     val cameraGranted: Boolean = false,
     val dndAccessGranted: Boolean = false,
-    val notificationsGranted: Boolean = false
+    val notificationsGranted: Boolean = false,
+    val batteryOptimizationIgnored: Boolean = false
 )
 
 object PermissionHelper {
@@ -30,7 +33,8 @@ object PermissionHelper {
             microphoneGranted = hasRuntimePermission(context, Manifest.permission.RECORD_AUDIO),
             cameraGranted = hasRuntimePermission(context, Manifest.permission.CAMERA),
             dndAccessGranted = isDndAccessGranted(context),
-            notificationsGranted = isNotificationsGranted(context)
+            notificationsGranted = isNotificationsGranted(context),
+            batteryOptimizationIgnored = isBatteryOptimizationIgnored(context)
         )
     }
 
@@ -50,6 +54,11 @@ object PermissionHelper {
         } else {
             true
         }
+    }
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return powerManager.isIgnoringBatteryOptimizations(context.packageName)
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
@@ -88,5 +97,19 @@ object PermissionHelper {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    @SuppressLint("BatteryLife")
+    fun launchIgnoreBatteryOptimizations(context: Context) {
+        val directIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        runCatching { context.startActivity(directIntent) }
+            .onFailure { context.startActivity(fallbackIntent) }
     }
 }

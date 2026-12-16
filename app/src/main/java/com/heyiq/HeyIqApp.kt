@@ -1,7 +1,10 @@
 package com.heyiq
 
+import android.Manifest
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -9,26 +12,28 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.ContextCompat
 import com.heyiq.agent.AgentOrchestrator
 import com.heyiq.agent.CloudPlannerClient
 import com.heyiq.camera.VisionTextExtractor
 import com.heyiq.hardware.ShizukuBridge
 import com.heyiq.hardware.SystemControlExecutor
 import com.heyiq.hardware.ThermalBatteryMonitor
+import com.heyiq.overlay.WakeScreenActivity
 import com.heyiq.router.IntentRouter
 import com.heyiq.router.LocalAiEngine
 import com.heyiq.storage.HeyIqDatabase
 import com.heyiq.voice.OfflineVoiceSpeaker
-import com.heyiq.voice.OfflineWakeWordEngine
 import com.heyiq.voice.VoiceCommandManager
 import com.heyiq.voice.VoiceTranscriptEvent
 import com.heyiq.voice.VoiceWakePreferences
+import com.heyiq.voice.VoskWakeWordEngine
 import com.heyiq.voice.WakeDetectionEvent
 import com.heyiq.voice.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AppContainer(private val appContext: Context) {
@@ -49,7 +54,7 @@ class AppContainer(private val appContext: Context) {
     val voiceWakePreferences: VoiceWakePreferences = VoiceWakePreferences(appContext)
     val offlineVoiceSpeaker: OfflineVoiceSpeaker = OfflineVoiceSpeaker(appContext)
     val voiceCommandManager: VoiceCommandManager = VoiceCommandManager(appContext)
-    val wakeWordEngine: WakeWordEngine = OfflineWakeWordEngine(appContext)
+    val wakeWordEngine: WakeWordEngine = VoskWakeWordEngine(appContext)
     val agentOrchestrator: AgentOrchestrator = AgentOrchestrator(
         intentRouter = intentRouter,
         systemControlExecutor = systemControlExecutor,
@@ -65,6 +70,7 @@ class AppContainer(private val appContext: Context) {
     private var activeScreenWakeLock: PowerManager.WakeLock? = null
     private val releaseWakeLockRunnable = Runnable { releaseScreenWakeLock() }
 
+    private var activeWakeSessionJob: Job? = null
     private var collectorsStarted = false
 
     fun startVoiceCoordinators() {
@@ -90,27 +96,53 @@ class AppContainer(private val appContext: Context) {
 
         coordinatorScope.launch {
             wakeWordEngine.wakeEvents.collect { wakeEvent ->
-                handleWakeWordTriggered(wakeEvent)
+                activeWakeSessionJob?.cancel()
+                activeWakeSessionJob = coordinatorScope.launch {
+                    handleWakeWordTriggered(wakeEvent)
+                }
             }
         }
     }
 
     fun startManualVoiceCapture() {
-        agentOrchestrator.setListening(true)
-        coordinatorScope.launch {
+        activeWakeSessionJob?.cancel()
+        activeWakeSessionJob = coordinatorScope.launch {
             offlineVoiceSpeaker.stop()
-            val wasWakeActive = wakeWordEngine.isActive.value
-            if (wasWakeActive) {
-                wakeWordEngine.pauseForCommandCapture()
-                delay(160L)
+            wakeWordEngine.pauseForCommandCapture()
+            agentOrchestrator.setListening(true, "Listening...")
+
+            if (wakeWordEngine.isModelReady.value && hasMicPermission()) {
+                val captured = wakeWordEngine.listenForCommand(
+                    timeoutMs = COMMAND_WINDOW_MS,
+                    onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
+                )
+                if (!captured.isNullOrBlank()) {
+                    agentOrchestrator.handleCommand(captured)
+                } else {
+                    agentOrchestrator.showTransientNoticeAndCollapse(
+                        headline = "Hey iQ",
+                        detail = "Didn't catch anything. Say \"Hey iQ\" anytime."
+                    )
+                    wakeWordEngine.resumeAfterCommandCapture()
+                }
+            } else {
+                voiceCommandManager.startListening()
             }
-            voiceCommandManager.startListening()
         }
     }
 
     fun stopManualVoiceCapture() {
+        activeWakeSessionJob?.cancel()
         voiceCommandManager.stopListening()
         agentOrchestrator.setListening(false)
+        wakeWordEngine.resumeAfterCommandCapture()
+    }
+
+    fun dismissWakeSession() {
+        activeWakeSessionJob?.cancel()
+        voiceCommandManager.stopListening()
+        agentOrchestrator.dismissActiveBar()
+        releaseScreenWakeLock()
         wakeWordEngine.resumeAfterCommandCapture()
     }
 
@@ -129,6 +161,7 @@ class AppContainer(private val appContext: Context) {
     }
 
     fun releaseResources() {
+        activeWakeSessionJob?.cancel()
         mainHandler.removeCallbacks(releaseWakeLockRunnable)
         releaseScreenWakeLock()
         thermalBatteryMonitor.stopMonitoring()
@@ -138,41 +171,70 @@ class AppContainer(private val appContext: Context) {
     }
 
     private suspend fun handleWakeWordTriggered(wakeEvent: WakeDetectionEvent) {
-        wakeDeviceScreen()
         triggerLightHaptic()
+        wakeDisplayAndShowLockscreenIfNeeded()
         offlineVoiceSpeaker.stop()
 
         val inlineCmd = wakeEvent.inlineCommand
         if (!inlineCmd.isNullOrBlank()) {
-            // Single-shot command: skip greeting, execute immediately, speak short result
             agentOrchestrator.handleCommand(inlineCmd)
-        } else {
-            // Wake-only: greet aloud, wait for TTS completion, then listen for follow-up
-            wakeWordEngine.pauseForCommandCapture()
-            val greeting = offlineVoiceSpeaker.nextWakeGreeting()
-            agentOrchestrator.setGreeting(greeting)
-            offlineVoiceSpeaker.speakAndAwait(greeting)
+            return
+        }
 
-            agentOrchestrator.setListening(true, "Listening...")
-            delay(120L)
+        // 1. Pause Vosk wake-word listening so it never hears its own TTS greeting
+        wakeWordEngine.pauseForCommandCapture()
+
+        // 2. Display & speak varied random offline greeting
+        val greeting = offlineVoiceSpeaker.nextWakeGreeting()
+        agentOrchestrator.setGreeting(greeting)
+        offlineVoiceSpeaker.speakAndAwait(greeting)
+
+        // 3. Immediately switch to 6-second open-vocabulary offline listening
+        agentOrchestrator.setListening(true, "Listening...")
+        if (wakeWordEngine.isModelReady.value && hasMicPermission()) {
+            val command = wakeWordEngine.listenForCommand(
+                timeoutMs = COMMAND_WINDOW_MS,
+                onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
+            )
+            if (!command.isNullOrBlank()) {
+                agentOrchestrator.handleCommand(command)
+            } else {
+                agentOrchestrator.showTransientNoticeAndCollapse(
+                    headline = "Hey iQ",
+                    detail = "Ready whenever you need me."
+                )
+                wakeWordEngine.resumeAfterCommandCapture()
+            }
+        } else if (hasMicPermission()) {
             voiceCommandManager.startListening()
+        } else {
+            agentOrchestrator.showTransientNoticeAndCollapse(
+                headline = "Hey iQ",
+                detail = "Allow microphone access to listen."
+            )
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun wakeDeviceScreen() {
+    private fun wakeDisplayAndShowLockscreenIfNeeded() {
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-        releaseScreenWakeLock()
-        val wakeLock = powerManager.newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "HeyIQ::VoiceWakeLock"
-        ).apply {
-            setReferenceCounted(false)
-            acquire(SCREEN_WAKE_TIMEOUT_MS)
+        val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+
+        if (!powerManager.isInteractive || keyguardManager.isKeyguardLocked) {
+            releaseScreenWakeLock()
+            val wakeLock = powerManager.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "HeyIQ::VoiceWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(SCREEN_WAKE_TIMEOUT_MS)
+            }
+            activeScreenWakeLock = wakeLock
+            mainHandler.removeCallbacks(releaseWakeLockRunnable)
+            mainHandler.postDelayed(releaseWakeLockRunnable, SCREEN_WAKE_TIMEOUT_MS)
+
+            WakeScreenActivity.launch(appContext)
         }
-        activeScreenWakeLock = wakeLock
-        mainHandler.removeCallbacks(releaseWakeLockRunnable)
-        mainHandler.postDelayed(releaseWakeLockRunnable, SCREEN_WAKE_TIMEOUT_MS)
     }
 
     private fun releaseScreenWakeLock() {
@@ -184,8 +246,16 @@ class AppContainer(private val appContext: Context) {
         activeScreenWakeLock = null
     }
 
+    private fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     companion object {
-        private const val SCREEN_WAKE_TIMEOUT_MS = 8_000L
+        private const val SCREEN_WAKE_TIMEOUT_MS = 12_000L
+        private const val COMMAND_WINDOW_MS = 6_000L
     }
 }
 

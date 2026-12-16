@@ -103,6 +103,17 @@ class AgentOrchestrator(
         }
     }
 
+    fun showTransientNoticeAndCollapse(headline: String, detail: String) {
+        autoCollapseJob?.cancel()
+        _pillState.value = PillUiState(
+            mode = PillVisualMode.IDLE,
+            headline = headline,
+            detail = detail,
+            isAwakeBarVisible = true
+        )
+        scheduleAutoCollapse()
+    }
+
     fun dismissActiveBar() {
         autoCollapseJob?.cancel()
         voiceSpeaker.stop()
@@ -262,6 +273,6 @@ class AgentOrchestrator(
     }
 
     companion object {
-        private const val AUTO_COLLAPSE_DELAY_MS = 3_500L
+        private const val AUTO_COLLAPSE_DELAY_MS = 2_500L
     }
 }

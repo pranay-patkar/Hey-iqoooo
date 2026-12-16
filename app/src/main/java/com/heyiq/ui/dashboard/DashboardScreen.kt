@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Mic
@@ -70,6 +71,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.heyiq.agent.PillVisualMode
 import com.heyiq.camera.CameraIntelligenceActivity
 import com.heyiq.hardware.ThermalSnapshot
 import com.heyiq.storage.ActionLogEntity
@@ -80,6 +82,7 @@ import com.heyiq.ui.theme.CrispWhite
 import com.heyiq.ui.theme.DarkCard
 import com.heyiq.ui.theme.ElevatedDarkCard
 import com.heyiq.ui.theme.HairlineBorder
+import com.heyiq.ui.theme.IqLogoMark
 import com.heyiq.ui.theme.IqooYellow
 import com.heyiq.ui.theme.MutedGray
 import com.heyiq.ui.theme.NominalGreen
@@ -109,10 +112,12 @@ fun DashboardScreen(
 
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val thermal by viewModel.thermalState.collectAsStateWithLifecycle()
-    val isPillRunning by viewModel.isPillRunning.collectAsStateWithLifecycle()
+    val pillState by viewModel.pillState.collectAsStateWithLifecycle()
     val isVoiceWakePreferred by viewModel.isVoiceWakePreferred.collectAsStateWithLifecycle()
     val isVoiceWakeActive by viewModel.isVoiceWakeActive.collectAsStateWithLifecycle()
-    val isListening by viewModel.isListening.collectAsStateWithLifecycle()
+    val wakeStatusText by viewModel.wakeStatusText.collectAsStateWithLifecycle()
+    val isRecognizerListening by viewModel.isListening.collectAsStateWithLifecycle()
+    val isListening = isRecognizerListening || pillState.mode == PillVisualMode.LISTENING
     val consoleInput by viewModel.consoleInput.collectAsStateWithLifecycle()
     val logs by viewModel.actionLogs.collectAsStateWithLifecycle()
 
@@ -145,7 +150,7 @@ fun DashboardScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val allPermissionsGranted = permissions.overlayGranted &&
+    val allCorePermissionsGranted = permissions.overlayGranted &&
         permissions.accessibilityGranted &&
         permissions.microphoneGranted &&
         permissions.cameraGranted &&
@@ -183,7 +188,7 @@ fun DashboardScreen(
                 .fillMaxSize()
                 .background(CarbonBlack)
         ) {
-            // Minimal Top Header
+            // Minimal Top Header with official Hey iQ logo
             item {
                 Row(
                     modifier = Modifier
@@ -192,46 +197,38 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "Hey iQ",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = CrispWhite
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        IqLogoMark(
+                            size = 44.dp,
+                            glowing = isVoiceWakeActive || isListening
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            val activeListening = isListening || isVoiceWakeActive
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (activeListening) IqooYellow else NominalGreen)
-                            )
+                        Column {
                             Text(
-                                text = when {
-                                    isListening -> "Listening..."
-                                    isVoiceWakeActive -> "Listening for \"Hey iQ\""
-                                    else -> "Ready"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MutedGray
+                                text = "Hey iQ",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = CrispWhite
                             )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = DarkCard,
-                            border = BorderStroke(1.dp, HairlineBorder)
-                        ) {
-                            Text(
-                                text = viewModel.aiStatusLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MutedGray,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val activeListening = isListening || isVoiceWakeActive
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (activeListening) IqooYellow else NominalGreen)
+                                )
+                                Text(
+                                    text = viewModel.aiStatusLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedGray
+                                )
+                            }
                         }
                     }
 
@@ -265,7 +262,7 @@ fun DashboardScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
                                 contentDescription = "Permissions and setup",
-                                tint = if (allPermissionsGranted) CrispWhite else IqooYellow,
+                                tint = if (allCorePermissionsGranted) CrispWhite else IqooYellow,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -274,7 +271,7 @@ fun DashboardScreen(
             }
 
             // Compact Finish Setup Banner (only shown if any permission is missing)
-            if (!allPermissionsGranted) {
+            if (!allCorePermissionsGranted) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -296,7 +293,7 @@ fun DashboardScreen(
                                     color = CrispWhite
                                 )
                                 Text(
-                                    text = "Allow access for voice wake and floating pill",
+                                    text = "Allow access so Hey iQ can wake over any app",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedGray
                                 )
@@ -323,22 +320,12 @@ fun DashboardScreen(
                 }
             }
 
-            // Floating Pill Toggle Card
+            // Master One-Time "Hey iQ" Voice Wake Toggle Card + Live Model/Listener Status
             item {
-                ToggleSettingCard(
-                    title = "Floating Pill",
-                    subtitle = "Quick access over any app",
-                    checked = isPillRunning,
-                    onCheckedChange = { viewModel.toggleFloatingPill(context) }
-                )
-            }
-
-            // "Hey iQ" Voice Wake Toggle Card (persisted & auto-started by default)
-            item {
-                ToggleSettingCard(
-                    title = "\"Hey iQ\" Voice Wake",
-                    subtitle = "Say \"Hey iQ\" to wake & ask",
+                VoiceWakeMasterCard(
                     checked = isVoiceWakePreferred,
+                    isActive = isVoiceWakeActive,
+                    statusLine = wakeStatusText,
                     onCheckedChange = {
                         if (!isVoiceWakePreferred && !permissions.microphoneGranted) {
                             pendingEnableVoiceWake = true
@@ -348,6 +335,33 @@ fun DashboardScreen(
                         }
                     }
                 )
+            }
+
+            // Clean yellow Try "Hey iQ" Now button
+            item {
+                Button(
+                    onClick = { viewModel.triggerTestWake() },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = IqooYellow,
+                        contentColor = CarbonBlack
+                    ),
+                    contentPadding = PaddingValues(vertical = 15.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Try \"Hey iQ\" Now",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
             }
 
             // Compact Phone Health Card
@@ -426,57 +440,91 @@ fun DashboardScreen(
                     } else {
                         PermissionHelper.launchNotificationSettings(context)
                     }
-                }
+                },
+                onRequestBatteryOpt = { PermissionHelper.launchIgnoreBatteryOptimizations(context) }
             )
         }
     }
 }
 
 @Composable
-private fun ToggleSettingCard(
-    title: String,
-    subtitle: String,
+private fun VoiceWakeMasterCard(
     checked: Boolean,
+    isActive: Boolean,
+    statusLine: String,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = DarkCard,
-        border = BorderStroke(1.dp, HairlineBorder),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (checked && isActive) IqooYellow.copy(alpha = 0.45f) else HairlineBorder
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = CrispWhite
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MutedGray
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "\"Hey iQ\" Voice Wake",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CrispWhite
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Turn on once — works even when screen is off",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedGray
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = CarbonBlack,
+                        checkedTrackColor = IqooYellow,
+                        uncheckedThumbColor = CrispWhite,
+                        uncheckedTrackColor = ElevatedDarkCard,
+                        uncheckedBorderColor = HairlineBorder
+                    )
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = CarbonBlack,
-                    checkedTrackColor = IqooYellow,
-                    uncheckedThumbColor = CrispWhite,
-                    uncheckedTrackColor = ElevatedDarkCard,
-                    uncheckedBorderColor = HairlineBorder
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                val dotColor = when {
+                    statusLine.contains("Listening silently", ignoreCase = true) -> NominalGreen
+                    checked -> IqooYellow
+                    else -> MutedGray
+                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
                 )
-            )
+                Text(
+                    text = statusLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (checked) CrispWhite.copy(alpha = 0.88f) else MutedGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -698,7 +746,8 @@ private fun PermissionsSheetContent(
     onRequestMic: () -> Unit,
     onRequestCamera: () -> Unit,
     onRequestDnd: () -> Unit,
-    onRequestNotifications: () -> Unit
+    onRequestNotifications: () -> Unit,
+    onRequestBatteryOpt: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -713,7 +762,7 @@ private fun PermissionsSheetContent(
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Enable these so Hey iQ can float over games, hear your voice, and toggle settings.",
+            text = "Enable these so Hey iQ can wake over any app, stay active while the screen is off, and control settings.",
             style = MaterialTheme.typography.bodySmall,
             color = MutedGray
         )
@@ -721,9 +770,11 @@ private fun PermissionsSheetContent(
 
         PermissionSheetRow("Display over other apps", status.overlayGranted, onRequestOverlay)
         HorizontalDivider(color = HairlineBorder)
-        PermissionSheetRow("Accessibility assistant", status.accessibilityGranted, onRequestAccessibility)
-        HorizontalDivider(color = HairlineBorder)
         PermissionSheetRow("Microphone", status.microphoneGranted, onRequestMic)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Unrestricted background battery", status.batteryOptimizationIgnored, onRequestBatteryOpt)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Accessibility assistant", status.accessibilityGranted, onRequestAccessibility)
         HorizontalDivider(color = HairlineBorder)
         PermissionSheetRow("Camera scan", status.cameraGranted, onRequestCamera)
         HorizontalDivider(color = HairlineBorder)

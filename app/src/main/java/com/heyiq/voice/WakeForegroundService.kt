@@ -1,6 +1,7 @@
-package com.heyiq.overlay
+package com.heyiq.voice
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
@@ -22,6 +24,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistry
@@ -32,17 +35,22 @@ import com.heyiq.AppContainer
 import com.heyiq.HeyIqApp
 import com.heyiq.MainActivity
 import com.heyiq.R
+import com.heyiq.overlay.WakeOverlayUi
+import com.heyiq.overlay.WakeScreenActivity
 import com.heyiq.ui.theme.HeyIqTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
- * Always-on ForegroundService (microphone | specialUse) hosting the draggable
- * golden-glow Floating Pill overlay and automatically keeping "Hey iQ" wake detection active.
+ * Always-on background ForegroundService (microphone | specialUse) keeping silent Vosk
+ * wake listening alive when the screen is ON or OFF, with ZERO idle floating pixels.
+ * Only attaches the full-screen WindowManager golden-glow overlay while actively triggered.
  */
-class FloatingPillService :
+class WakeForegroundService :
     LifecycleService(),
     SavedStateRegistryOwner,
     ViewModelStoreOwner {
@@ -56,8 +64,11 @@ class FloatingPillService :
         get() = internalViewModelStore
 
     private lateinit var windowManager: WindowManager
+    private lateinit var powerManager: PowerManager
+    private lateinit var keyguardManager: KeyguardManager
+
     private var overlayView: ComposeView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
+    private var detachJob: Job? = null
 
     override fun onCreate() {
         savedStateRegistryController.performAttach()
@@ -66,17 +77,28 @@ class FloatingPillService :
 
         startForegroundSafely()
 
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf()
-            return
-        }
-
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+
         val container = (application as HeyIqApp).container
 
-        attachOverlayView(container)
+        lifecycleScope.launch {
+            container.agentOrchestrator.pillState.collect { state ->
+                if (state.isAwakeBarVisible) {
+                    detachJob?.cancel()
+                    val lockedOrOff = !powerManager.isInteractive || keyguardManager.isKeyguardLocked
+                    if (!lockedOrOff && !WakeScreenActivity.isShowing.value && Settings.canDrawOverlays(this@WakeForegroundService)) {
+                        attachWakeOverlayIfNeeded(container)
+                    }
+                } else {
+                    scheduleDetachOverlay()
+                }
+            }
+        }
+
         _isRunning.value = true
-        ensureWakeListeningIfPreferred(container)
+        ensureWakeListeningIfEnabled(container)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,28 +107,27 @@ class FloatingPillService :
 
         if (intent?.action == ACTION_STOP) {
             container.wakeWordEngine.stop()
+            removeOverlayImmediately()
             stopSelf()
             return START_NOT_STICKY
         }
 
         startForegroundSafely()
-        ensureWakeListeningIfPreferred(container)
+        ensureWakeListeningIfEnabled(container)
         return START_STICKY
     }
 
     override fun onDestroy() {
         _isRunning.value = false
+        detachJob?.cancel()
+        removeOverlayImmediately()
         val container = (application as HeyIqApp).container
         container.wakeWordEngine.stop()
-        overlayView?.let { view ->
-            runCatching { windowManager.removeView(view) }
-        }
-        overlayView = null
         internalViewModelStore.clear()
         super.onDestroy()
     }
 
-    private fun ensureWakeListeningIfPreferred(container: AppContainer) {
+    private fun ensureWakeListeningIfEnabled(container: AppContainer) {
         val hasMic = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
@@ -117,58 +138,69 @@ class FloatingPillService :
         }
     }
 
-    private fun attachOverlayView(container: AppContainer) {
+    private fun attachWakeOverlayIfNeeded(container: AppContainer) {
+        if (overlayView != null) return
+        if (!Settings.canDrawOverlays(this)) return
+
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = 48
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        layoutParams = params
 
         val composeView = ComposeView(this).apply {
-            setViewTreeLifecycleOwner(this@FloatingPillService)
-            setViewTreeSavedStateRegistryOwner(this@FloatingPillService)
-            setViewTreeViewModelStoreOwner(this@FloatingPillService)
+            setViewTreeLifecycleOwner(this@WakeForegroundService)
+            setViewTreeSavedStateRegistryOwner(this@WakeForegroundService)
+            setViewTreeViewModelStoreOwner(this@WakeForegroundService)
 
             setContent {
                 HeyIqTheme {
                     val pillState by container.agentOrchestrator.pillState.collectAsState()
-                    FloatingPillUi(
+                    WakeOverlayUi(
                         state = pillState,
-                        onToggleExpandAndListen = {
+                        visible = pillState.isAwakeBarVisible,
+                        onCapsuleTap = {
                             container.triggerLightHaptic()
                             container.startManualVoiceCapture()
                         },
-                        onDrag = { dx, dy -> updateOverlayPosition(dx, dy) },
-                        onVoiceTap = {
-                            container.triggerLightHaptic()
-                            container.startManualVoiceCapture()
-                        },
-                        onDismissActiveBar = {
-                            container.agentOrchestrator.dismissActiveBar()
+                        onDismiss = {
+                            container.dismissWakeSession()
                         }
                     )
                 }
             }
         }
 
-        overlayView = composeView
-        windowManager.addView(composeView, params)
+        runCatching {
+            windowManager.addView(composeView, params)
+            overlayView = composeView
+            _isOverlayAttached.value = true
+        }
     }
 
-    private fun updateOverlayPosition(dx: Float, dy: Float) {
-        val params = layoutParams ?: return
-        val view = overlayView ?: return
-        params.x += dx.roundToInt()
-        params.y += dy.roundToInt()
-        runCatching { windowManager.updateViewLayout(view, params) }
+    private fun scheduleDetachOverlay() {
+        if (overlayView == null) return
+        detachJob?.cancel()
+        detachJob = lifecycleScope.launch {
+            delay(240L)
+            removeOverlayImmediately()
+        }
+    }
+
+    private fun removeOverlayImmediately() {
+        overlayView?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        overlayView = null
+        _isOverlayAttached.value = false
     }
 
     private fun startForegroundSafely() {
@@ -220,20 +252,23 @@ class FloatingPillService :
     }
 
     companion object {
-        private const val CHANNEL_ID = "hey_iq_floating_pill"
+        private const val CHANNEL_ID = "hey_iq_wake_service"
         private const val NOTIFICATION_ID = 4101
-        private const val ACTION_STOP = "com.heyiq.action.STOP_PILL"
+        private const val ACTION_STOP = "com.heyiq.action.STOP_WAKE_SERVICE"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+        private val _isOverlayAttached = MutableStateFlow(false)
+        val isOverlayAttached: StateFlow<Boolean> = _isOverlayAttached.asStateFlow()
+
         fun start(context: Context) {
-            val intent = Intent(context, FloatingPillService::class.java)
+            val intent = Intent(context, WakeForegroundService::class.java)
             context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, FloatingPillService::class.java).apply {
+            val intent = Intent(context, WakeForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
             context.startService(intent)

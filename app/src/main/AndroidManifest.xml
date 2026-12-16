@@ -16,6 +16,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
@@ -40,6 +41,8 @@
     <application
         android:name=".HeyIqApp"
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.HeyIQ">
@@ -56,23 +59,31 @@
         </activity>
 
         <activity
+            android:name=".overlay.WakeScreenActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:theme="@style/Theme.HeyIQ.WakeOverlay" />
+
+        <activity
             android:name=".camera.CameraIntelligenceActivity"
             android:exported="false"
             android:label="@string/camera_screen_title"
             android:theme="@style/Theme.HeyIQ" />
 
-        <!-- Draggable Floating Pill Overlay & Always-On Wake Service -->
+        <!-- Always-On Silent Vosk Wake Service & On-Demand Golden Glow Overlay -->
         <service
-            android:name=".overlay.FloatingPillService"
+            android:name=".voice.WakeForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating OS assistant pill overlay and live thermal alert HUD" />
+                android:value="On-demand golden-edge assistant overlay and thermal alert HUD" />
         </service>
 
-        <!-- Auto-restart always-on Floating Pill + Wake listener after reboot or app update -->
+        <!-- Auto-restart always-on Voice Wake service after reboot or app update -->
         <receiver
             android:name=".voice.BootReceiver"
             android:enabled="true"

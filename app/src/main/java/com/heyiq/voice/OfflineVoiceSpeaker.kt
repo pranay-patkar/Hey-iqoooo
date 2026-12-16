@@ -20,8 +20,8 @@ import kotlin.coroutines.resume
 import kotlin.random.Random
 
 /**
- * Offline English Text-to-Speech speaker with natural pacing, non-repeating wake greetings,
- * and UtteranceProgressListener synchronization to prevent self-hearing loops.
+ * Offline English Text-to-Speech speaker preferring local non-network voices,
+ * with non-repeating wake greetings and UtteranceProgressListener synchronization.
  */
 class OfflineVoiceSpeaker(context: Context) {
 
@@ -191,7 +191,6 @@ class OfflineVoiceSpeaker(context: Context) {
             "I'm listening, go ahead.",
             "Hey! What can I do for you?",
             "Right here. What do you need?",
-            "Yes? Tell me how I can help.",
             "Ready when you are."
         )
     }

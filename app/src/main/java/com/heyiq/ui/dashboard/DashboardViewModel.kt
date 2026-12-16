@@ -7,11 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.heyiq.AppContainer
 import com.heyiq.agent.PillUiState
 import com.heyiq.hardware.ThermalSnapshot
-import com.heyiq.overlay.FloatingPillService
 import com.heyiq.storage.ActionLogEntity
 import com.heyiq.ui.permissions.PermissionHelper
 import com.heyiq.ui.permissions.PermissionStatusSnapshot
 import com.heyiq.voice.VoiceTranscriptEvent
+import com.heyiq.voice.WakeForegroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,10 +28,10 @@ class DashboardViewModel(
 
     val thermalState: StateFlow<ThermalSnapshot> = container.thermalBatteryMonitor.thermalState
     val pillState: StateFlow<PillUiState> = container.agentOrchestrator.pillState
-    val isPillRunning: StateFlow<Boolean> = FloatingPillService.isRunning
     val isListening: StateFlow<Boolean> = container.voiceCommandManager.isListening
     val isVoiceWakePreferred: StateFlow<Boolean> = container.voiceWakePreferences.isVoiceWakeEnabled
     val isVoiceWakeActive: StateFlow<Boolean> = container.wakeWordEngine.isActive
+    val wakeStatusText: StateFlow<String> = container.wakeWordEngine.statusText
     val aiStatusLabel: String = container.localAiEngine.slmAdapter.statusLabel
 
     val actionLogs: StateFlow<List<ActionLogEntity>> =
@@ -67,8 +67,8 @@ class DashboardViewModel(
     }
 
     /**
-     * Automatically starts FloatingPillService + hands-free "Hey iQ" wake detection
-     * as soon as RECORD_AUDIO and SYSTEM_ALERT_WINDOW are granted when voice_wake_enabled is true.
+     * Auto-restores WakeForegroundService on launch/resume whenever the user previously
+     * turned on the one-time "Hey iQ" Voice Wake toggle.
      */
     fun ensureAlwaysOnActive(context: Context) {
         val status = PermissionHelper.checkAll(context)
@@ -76,12 +76,10 @@ class DashboardViewModel(
 
         if (!container.voiceWakePreferences.isEnabled()) return
 
-        if (status.overlayGranted && status.microphoneGranted) {
-            if (!FloatingPillService.isRunning.value || !container.wakeWordEngine.isActive.value) {
-                FloatingPillService.start(context)
-            }
-        } else if (status.microphoneGranted && !container.wakeWordEngine.isActive.value) {
-            container.wakeWordEngine.start()
+        if (status.microphoneGranted &&
+            (!WakeForegroundService.isRunning.value || !container.wakeWordEngine.isActive.value)
+        ) {
+            WakeForegroundService.start(context)
         }
     }
 
@@ -112,29 +110,29 @@ class DashboardViewModel(
         val currentlyPreferred = container.voiceWakePreferences.isEnabled()
         if (currentlyPreferred) {
             container.voiceWakePreferences.setEnabled(false)
+            WakeForegroundService.stop(context)
             container.wakeWordEngine.stop()
             return
         }
 
         container.voiceWakePreferences.setEnabled(true)
         val status = PermissionHelper.checkAll(context)
-        if (!status.microphoneGranted) return
+        _permissions.value = status
 
-        if (status.overlayGranted) {
-            FloatingPillService.start(context)
-        } else {
-            container.wakeWordEngine.start()
+        if (!status.batteryOptimizationIgnored &&
+            !container.voiceWakePreferences.hasPromptedBatteryOptimization()
+        ) {
+            container.voiceWakePreferences.markBatteryOptimizationPrompted()
+            PermissionHelper.launchIgnoreBatteryOptimizations(context)
+        }
+
+        if (status.microphoneGranted) {
+            WakeForegroundService.start(context)
         }
     }
 
-    fun toggleFloatingPill(context: Context) {
-        if (FloatingPillService.isRunning.value) {
-            FloatingPillService.stop(context)
-        } else if (PermissionHelper.checkAll(context).overlayGranted) {
-            FloatingPillService.start(context)
-        } else {
-            PermissionHelper.launchOverlaySettings(context)
-        }
+    fun triggerTestWake() {
+        container.wakeWordEngine.triggerSimulatedWake()
     }
 
     fun simulateThermalAlert43C() {
