@@ -11,11 +11,11 @@ private val HeyIqDarkColorScheme = darkColorScheme(
     onSecondary = CarbonBlack,
     background = CarbonBlack,
     onBackground = CrispWhite,
-    surface = ObsidianSurface,
+    surface = DarkCard,
     onSurface = CrispWhite,
-    surfaceVariant = DarkCard,
+    surfaceVariant = ElevatedDarkCard,
     onSurfaceVariant = MutedGray,
-    outline = DividerHairline,
+    outline = HairlineBorder,
     error = AlertRed,
     onError = CrispWhite
 )

@@ -25,7 +25,7 @@ enum class PillVisualMode {
 data class PillUiState(
     val mode: PillVisualMode = PillVisualMode.IDLE,
     val headline: String = "Hey iQ",
-    val detail: String = "Ready · Tap for quick controls",
+    val detail: String = "Ready",
     val lastLatencyMs: Long? = null
 )
 
@@ -46,14 +46,14 @@ class AgentOrchestrator(
                 if (thermal.isAlertTriggered) {
                     _pillState.value = PillUiState(
                         mode = PillVisualMode.THERMAL_ALERT,
-                        headline = "Thermal ${thermal.temperatureCelsius}°C",
+                        headline = "${thermal.temperatureCelsius.toInt()}°C · Getting warm",
                         detail = thermal.recommendedAction
                     )
                 } else if (_pillState.value.mode == PillVisualMode.THERMAL_ALERT) {
                     _pillState.value = PillUiState(
                         mode = PillVisualMode.IDLE,
                         headline = "Hey iQ",
-                        detail = "Thermals normal (${thermal.temperatureCelsius}°C)"
+                        detail = "Running cool (${thermal.temperatureCelsius.toInt()}°C)"
                     )
                 }
             }
@@ -65,7 +65,7 @@ class AgentOrchestrator(
             _pillState.value = PillUiState(
                 mode = PillVisualMode.LISTENING,
                 headline = "Listening...",
-                detail = partialText.ifBlank { "Speak a command or toggle" }
+                detail = partialText.ifBlank { "Ask me anything" }
             )
         } else if (_pillState.value.mode == PillVisualMode.LISTENING) {
             _pillState.value = PillUiState(mode = PillVisualMode.IDLE)
@@ -76,7 +76,7 @@ class AgentOrchestrator(
         val command = rawCommand.trim()
         _pillState.value = PillUiState(
             mode = PillVisualMode.EXECUTING,
-            headline = "Routing...",
+            headline = "Working on it...",
             detail = command.take(48)
         )
 
@@ -88,20 +88,19 @@ class AgentOrchestrator(
                 logAction(command, "LOCAL_${result.tier.name}", result.summary, result.latencyMs, true)
                 _pillState.value = PillUiState(
                     mode = PillVisualMode.IDLE,
-                    headline = "Done · ${result.latencyMs}ms",
+                    headline = "Done",
                     detail = result.summary,
                     lastLatencyMs = result.latencyMs
                 )
             }
 
             is CommandResult.CloudPlanned -> {
-                val executedCount = executePlannedActions(result.actions)
-                val summary = "${result.summary} ($executedCount steps dispatched)"
-                logAction(command, "CLOUD_PLANNER", summary, result.latencyMs, true)
+                executePlannedActions(result.actions)
+                logAction(command, "CLOUD_PLANNER", result.summary, result.latencyMs, true)
                 _pillState.value = PillUiState(
                     mode = PillVisualMode.IDLE,
-                    headline = "Cloud Done",
-                    detail = summary,
+                    headline = "Done",
+                    detail = result.summary,
                     lastLatencyMs = result.latencyMs
                 )
             }
@@ -110,7 +109,7 @@ class AgentOrchestrator(
                 logAction(command, "NEEDS_PERMISSION", result.reason, 0L, false)
                 _pillState.value = PillUiState(
                     mode = PillVisualMode.IDLE,
-                    headline = "Permission Needed",
+                    headline = "Setup needed",
                     detail = result.reason
                 )
             }
@@ -119,7 +118,7 @@ class AgentOrchestrator(
                 logAction(command, "ERROR", result.message, 0L, false)
                 _pillState.value = PillUiState(
                     mode = PillVisualMode.IDLE,
-                    headline = "Error",
+                    headline = "Couldn't do that",
                     detail = result.message
                 )
             }

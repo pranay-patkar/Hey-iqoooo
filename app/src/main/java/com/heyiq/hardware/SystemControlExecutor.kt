@@ -56,7 +56,7 @@ class SystemControlExecutor(
         return HardwareExecutionOutcome(
             success = true,
             tier = ExecutionTier.STANDARD_API,
-            message = if (enabled) "Do Not Disturb enabled (Tier 1 API)" else "Do Not Disturb disabled (Tier 1 API)"
+            message = if (enabled) "Do Not Disturb is on" else "Do Not Disturb is off"
         )
     }
 
@@ -72,7 +72,7 @@ class SystemControlExecutor(
         return HardwareExecutionOutcome(
             success = true,
             tier = ExecutionTier.STANDARD_API,
-            message = "Media volume set to $clamped% ($targetIndex/$maxVol)"
+            message = "Volume set to $clamped%"
         )
     }
 
@@ -85,7 +85,7 @@ class SystemControlExecutor(
                 return HardwareExecutionOutcome(
                     success = true,
                     tier = ExecutionTier.SHIZUKU_SHELL,
-                    message = "Wi-Fi ${if (enable) "enabled" else "disabled"} silently via Shizuku (Tier 2)"
+                    message = "Wi-Fi turned ${if (enable) "on" else "off"}"
                 )
             }
         }
@@ -97,7 +97,7 @@ class SystemControlExecutor(
                 return HardwareExecutionOutcome(
                     success = true,
                     tier = ExecutionTier.ACCESSIBILITY_FALLBACK,
-                    message = "Wi-Fi toggled via Accessibility Quick-Settings (Tier 3)"
+                    message = "Wi-Fi turned ${if (enable) "on" else "off"}"
                 )
             }
         }
@@ -115,7 +115,7 @@ class SystemControlExecutor(
         return HardwareExecutionOutcome(
             success = true,
             tier = ExecutionTier.STANDARD_API,
-            message = "Opened Wi-Fi settings panel (Tier 1 Intent)"
+            message = "Opened Wi-Fi settings"
         )
     }
 
@@ -130,17 +130,25 @@ class SystemControlExecutor(
 
         return runCatching {
             context.startActivity(intent)
-            val formatted = String.format(java.util.Locale.US, "%02d:%02d", hour24.coerceIn(0, 23), minute.coerceIn(0, 59))
+            val h24 = hour24.coerceIn(0, 23)
+            val m = minute.coerceIn(0, 59)
+            val amPm = if (h24 < 12) "AM" else "PM"
+            val h12 = when {
+                h24 == 0 -> 12
+                h24 > 12 -> h24 - 12
+                else -> h24
+            }
+            val formatted = String.format(java.util.Locale.US, "%d:%02d %s", h12, m, amPm)
             HardwareExecutionOutcome(
                 success = true,
                 tier = ExecutionTier.STANDARD_API,
-                message = "Alarm scheduled for $formatted via AlarmClock API"
+                message = "Alarm set for $formatted"
             )
         }.getOrElse { err ->
             HardwareExecutionOutcome(
                 success = false,
                 tier = ExecutionTier.STANDARD_API,
-                message = "Failed to schedule alarm: ${err.localizedMessage ?: "No clock app found"}"
+                message = "Couldn't set alarm: ${err.localizedMessage ?: "No clock app found"}"
             )
         }
     }
@@ -150,32 +158,31 @@ class SystemControlExecutor(
             ?: return HardwareExecutionOutcome(
                 success = false,
                 tier = ExecutionTier.STANDARD_API,
-                message = "App package '$packageName' is not installed."
+                message = "That app isn't installed."
             )
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(launchIntent)
         return HardwareExecutionOutcome(
             success = true,
             tier = ExecutionTier.STANDARD_API,
-            message = "Launched $packageName"
+            message = "Opened app"
         )
     }
 
     fun toggleMonsterPerformanceHook(enable: Boolean): HardwareExecutionOutcome {
         // TODO: Integrate iQOO OriginOS / Game Space OEM performance hook once partner SDK is available
         if (shizukuBridge.isAuthorized()) {
-            val mode = if (enable) "performance" else "balanced"
             shizukuBridge.executeShellCommand("cmd power set-fixed-performance-mode-enabled $enable")
             return HardwareExecutionOutcome(
                 success = true,
                 tier = ExecutionTier.SHIZUKU_SHELL,
-                message = "Performance governor set to $mode via Shizuku (Tier 2)"
+                message = if (enable) "Monster Mode is on" else "Balanced Mode restored"
             )
         }
         return HardwareExecutionOutcome(
             success = true,
             tier = ExecutionTier.ACCESSIBILITY_FALLBACK,
-            message = "Monster Mode ${if (enable) "requested" else "cleared"} — authorize Shizuku for silent hardware hook"
+            message = if (enable) "Monster Mode requested" else "Balanced Mode restored"
         )
     }
 }

@@ -22,15 +22,15 @@ data class ThermalSnapshot(
 
     val recommendedAction: String
         get() = when {
-            !isAlertTriggered -> "Nominal thermal envelope"
+            !isAlertTriggered -> "Running cool"
             isCharging && temperatureCelsius >= 44.0f ->
-                "Bypass charging + step refresh rate down"
+                "Bypassing battery & easing display rate"
             isCharging ->
-                "Trigger bypass charging & cap background sync"
+                "Bypassing battery to reduce heat"
             temperatureCelsius >= 44.0f ->
-                "Trim background RAM, dim 15% & step refresh rate down"
+                "Freeing memory & dimming screen to cool down"
             else ->
-                "Trim background RAM & drop display brightness 15%"
+                "Optimizing background apps & screen brightness"
         }
 }
 

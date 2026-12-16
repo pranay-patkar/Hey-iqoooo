@@ -7,48 +7,64 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -59,24 +75,31 @@ import com.heyiq.hardware.ThermalSnapshot
 import com.heyiq.storage.ActionLogEntity
 import com.heyiq.ui.permissions.PermissionHelper
 import com.heyiq.ui.permissions.PermissionStatusSnapshot
-import com.heyiq.ui.theme.AlertRed
 import com.heyiq.ui.theme.CarbonBlack
 import com.heyiq.ui.theme.CrispWhite
 import com.heyiq.ui.theme.DarkCard
-import com.heyiq.ui.theme.DividerHairline
+import com.heyiq.ui.theme.ElevatedDarkCard
+import com.heyiq.ui.theme.HairlineBorder
 import com.heyiq.ui.theme.IqooYellow
 import com.heyiq.ui.theme.MutedGray
 import com.heyiq.ui.theme.NominalGreen
+import com.heyiq.ui.theme.WarmAmber
+import java.util.Locale
 
-private val QUICK_LOCAL_COMMANDS = listOf(
-    "turn on DND",
-    "set volume to 50%",
-    "open Wi-Fi settings",
-    "set alarm for 7 AM",
-    "check battery temperature"
+private data class QuickChip(
+    val label: String,
+    val command: String
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+private val QUICK_ACTION_CHIPS = listOf(
+    QuickChip("Do Not Disturb", "turn on DND"),
+    QuickChip("Volume 50%", "set volume to 50%"),
+    QuickChip("Wi-Fi", "open Wi-Fi settings"),
+    QuickChip("7 AM Alarm", "set alarm for 7 AM"),
+    QuickChip("Check Temp", "check battery temperature")
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     viewModel: DashboardViewModel
@@ -86,16 +109,25 @@ fun DashboardScreen(
 
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val thermal by viewModel.thermalState.collectAsStateWithLifecycle()
-    val pillState by viewModel.pillState.collectAsStateWithLifecycle()
     val isPillRunning by viewModel.isPillRunning.collectAsStateWithLifecycle()
+    val isVoiceWakeEnabled by viewModel.isVoiceWakeEnabled.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val consoleInput by viewModel.consoleInput.collectAsStateWithLifecycle()
     val logs by viewModel.actionLogs.collectAsStateWithLifecycle()
 
+    var showSetupSheet by remember { mutableStateOf(false) }
+    var pendingEnableVoiceWake by remember { mutableStateOf(false) }
+
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) {
+    ) { granted ->
         viewModel.refreshPermissions(context)
+        if (granted && pendingEnableVoiceWake) {
+            pendingEnableVoiceWake = false
+            viewModel.toggleVoiceWake(context)
+        } else {
+            pendingEnableVoiceWake = false
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -109,200 +141,262 @@ fun DashboardScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CarbonBlack)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Header Row
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "HEY iQ",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = IqooYellow
-                    )
-                    Text(
-                        text = "On-Device OS Agent · iQOO Performance Edition",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MutedGray
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        context.startActivity(Intent(context, CameraIntelligenceActivity::class.java))
-                    },
-                    border = BorderStroke(1.dp, IqooYellow.copy(alpha = 0.65f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CameraAlt,
-                        contentDescription = "Vision Scan",
-                        tint = IqooYellow,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Scan", color = CrispWhite)
-                }
-            }
-        }
+    val allPermissionsGranted = permissions.overlayGranted &&
+        permissions.accessibilityGranted &&
+        permissions.microphoneGranted &&
+        permissions.cameraGranted &&
+        permissions.dndAccessGranted &&
+        permissions.notificationsGranted
 
-        // Floating Pill Toggle Card
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DarkCard),
-                border = BorderStroke(1.dp, DividerHairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+    Scaffold(
+        containerColor = CarbonBlack,
+        bottomBar = {
+            FloatingCommandBar(
+                input = consoleInput,
+                isListening = isListening,
+                onInputChange = viewModel::onConsoleInputChanged,
+                onQuickChipClick = { chip -> viewModel.submitCommand(chip.command) },
+                onMicClick = {
+                    if (permissions.microphoneGranted) {
+                        viewModel.toggleVoiceInput()
+                    } else {
+                        runtimePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                onSendClick = { viewModel.submitCommand() }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = 14.dp,
+                bottom = innerPadding.calculateBottomPadding() + 18.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CarbonBlack)
+        ) {
+            // Minimal Top Header
+            item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column {
                         Text(
-                            text = "Floating Pill Overlay",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Hey iQ",
+                            style = MaterialTheme.typography.headlineMedium,
                             color = CrispWhite
                         )
-                        Text(
-                            text = "${pillState.headline} · ${pillState.detail}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MutedGray
-                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            val activeListening = isListening || isVoiceWakeEnabled
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (activeListening) IqooYellow else NominalGreen)
+                            )
+                            Text(
+                                text = when {
+                                    isListening -> "Listening..."
+                                    isVoiceWakeEnabled -> "Listening for \"Hey iQ\""
+                                    else -> "Ready"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedGray
+                            )
+                        }
                     }
-                    Switch(
-                        checked = isPillRunning,
-                        onCheckedChange = { viewModel.toggleFloatingPill(context) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = CarbonBlack,
-                            checkedTrackColor = IqooYellow
-                        )
-                    )
-                }
-            }
-        }
 
-        // Live Thermal Guard Card
-        item {
-            ThermalGuardCard(
-                thermal = thermal,
-                onSimulate43C = { viewModel.simulateThermalAlert43C() },
-                onResetSensor = { viewModel.clearThermalSimulation() }
-            )
-        }
-
-        // Quick Test Console
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DarkCard),
-                border = BorderStroke(1.dp, DividerHairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Quick Test Console",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = CrispWhite
-                    )
-                    Text(
-                        text = "Test offline local routing (<200ms) or multi-step cloud escalation.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MutedGray
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = consoleInput,
-                            onValueChange = viewModel::onConsoleInputChanged,
-                            placeholder = { Text("Try: set volume to 50%", color = MutedGray) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = IqooYellow,
-                                unfocusedBorderColor = DividerHairline,
-                                focusedTextColor = CrispWhite,
-                                unfocusedTextColor = CrispWhite,
-                                cursorColor = IqooYellow
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         IconButton(
                             onClick = {
-                                if (permissions.microphoneGranted) {
-                                    viewModel.toggleVoiceInput()
-                                } else {
-                                    runtimePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
+                                context.startActivity(
+                                    Intent(context, CameraIntelligenceActivity::class.java)
+                                )
                             },
                             modifier = Modifier
-                                .background(
-                                    color = if (isListening) IqooYellow else CarbonBlack,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(DarkCard)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = "Speak Command",
-                                tint = if (isListening) CarbonBlack else IqooYellow
+                                imageVector = Icons.Rounded.CameraAlt,
+                                contentDescription = "Scan with camera",
+                                tint = CrispWhite,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
+
                         IconButton(
-                            onClick = { viewModel.submitCommand() },
-                            modifier = Modifier.background(
-                                color = IqooYellow,
-                                shape = RoundedCornerShape(10.dp)
-                            )
+                            onClick = { showSetupSheet = true },
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(DarkCard)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Send,
-                                contentDescription = "Send Command",
-                                tint = CarbonBlack
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Permissions and setup",
+                                tint = if (allPermissionsGranted) CrispWhite else IqooYellow,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            // Compact Finish Setup Banner (only shown if any permission is missing)
+            if (!allPermissionsGranted) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = DarkCard,
+                        border = BorderStroke(1.dp, IqooYellow.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        QUICK_LOCAL_COMMANDS.forEach { preset ->
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.onConsoleInputChanged(preset)
-                                    viewModel.submitCommand(preset)
-                                },
-                                border = BorderStroke(1.dp, DividerHairline)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Finish setup",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = CrispWhite
+                                )
+                                Text(
+                                    text = "Allow access for voice wake and floating pill",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedGray
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Button(
+                                onClick = { showSetupSheet = true },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = IqooYellow,
+                                    contentColor = CarbonBlack
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = preset,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = CrispWhite
+                                    text = "Set up",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 )
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Permission Checklist Card
-        item {
-            PermissionChecklistCard(
+            // Floating Pill Toggle Card
+            item {
+                ToggleSettingCard(
+                    title = "Floating Pill",
+                    subtitle = "Quick access over any app",
+                    checked = isPillRunning,
+                    onCheckedChange = { viewModel.toggleFloatingPill(context) }
+                )
+            }
+
+            // "Hey iQ" Voice Wake Toggle Card
+            item {
+                ToggleSettingCard(
+                    title = "\"Hey iQ\" Voice Wake",
+                    subtitle = "Say \"Hey iQ\" to wake & ask",
+                    checked = isVoiceWakeEnabled,
+                    onCheckedChange = {
+                        if (!isVoiceWakeEnabled && !permissions.microphoneGranted) {
+                            pendingEnableVoiceWake = true
+                            runtimePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.toggleVoiceWake(context)
+                        }
+                    }
+                )
+            }
+
+            // Compact Phone Health Card
+            item {
+                PhoneHealthCard(
+                    thermal = thermal,
+                    onTestHeatAlert = { viewModel.simulateThermalAlert43C() },
+                    onReset = { viewModel.clearThermalSimulation() }
+                )
+            }
+
+            // Recent Activity Section Header
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CrispWhite
+                    )
+                    if (logs.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.clearLogs() }) {
+                            Text("Clear", color = MutedGray)
+                        }
+                    }
+                }
+            }
+
+            if (logs.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = DarkCard,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Ask anything below or say \"Hey iQ\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedGray,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            } else {
+                items(logs, key = { it.id }) { log ->
+                    RecentReplyItem(log = log)
+                }
+            }
+        }
+    }
+
+    if (showSetupSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSetupSheet = false },
+            sheetState = sheetState,
+            containerColor = DarkCard,
+            contentColor = CrispWhite
+        ) {
+            PermissionsSheetContent(
                 status = permissions,
                 onRequestOverlay = { PermissionHelper.launchOverlaySettings(context) },
                 onRequestAccessibility = { PermissionHelper.launchAccessibilitySettings(context) },
@@ -318,122 +412,116 @@ fun DashboardScreen(
                 }
             )
         }
+    }
+}
 
-        // Agent Logs Section Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+@Composable
+private fun ToggleSettingCard(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = DarkCard,
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Agent Execution Logs",
+                    text = title,
                     style = MaterialTheme.typography.titleMedium,
                     color = CrispWhite
                 )
-                if (logs.isNotEmpty()) {
-                    TextButton(onClick = { viewModel.clearLogs() }) {
-                        Text("Clear", color = IqooYellow)
-                    }
-                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedGray
+                )
             }
-        }
-
-        if (logs.isEmpty()) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = DarkCard),
-                    border = BorderStroke(1.dp, DividerHairline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No commands executed yet. Tap any preset above to verify offline fast-path routing.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MutedGray,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
-        } else {
-            items(logs, key = { it.id }) { log ->
-                ActionLogRow(log = log)
-            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = CarbonBlack,
+                    checkedTrackColor = IqooYellow,
+                    uncheckedThumbColor = CrispWhite,
+                    uncheckedTrackColor = ElevatedDarkCard,
+                    uncheckedBorderColor = HairlineBorder
+                )
+            )
         }
     }
 }
 
 @Composable
-private fun ThermalGuardCard(
+private fun PhoneHealthCard(
     thermal: ThermalSnapshot,
-    onSimulate43C: () -> Unit,
-    onResetSensor: () -> Unit
+    onTestHeatAlert: () -> Unit,
+    onReset: () -> Unit
 ) {
-    val border = if (thermal.isAlertTriggered) IqooYellow else DividerHairline
+    val tempInt = String.format(Locale.US, "%.0f", thermal.temperatureCelsius)
+    val healthLabel = if (thermal.isAlertTriggered) "Getting warm" else "Cool"
+    val healthColor = if (thermal.isAlertTriggered) WarmAmber else NominalGreen
+    val batteryLine = if (thermal.isCharging) {
+        "Battery ${thermal.batteryLevelPercent}% · Charging"
+    } else {
+        "Battery ${thermal.batteryLevelPercent}%"
+    }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DarkCard),
-        border = BorderStroke(if (thermal.isAlertTriggered) 1.5.dp else 1.dp, border),
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = DarkCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (thermal.isAlertTriggered) IqooYellow.copy(alpha = 0.65f) else HairlineBorder
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (thermal.isAlertTriggered) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = "Thermal Warning",
-                            tint = IqooYellow,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Text(
-                        text = "Live Thermal Watchdog",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = CrispWhite
-                    )
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${String.format(java.util.Locale.US, "%.1f", thermal.temperatureCelsius)}°C",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = if (thermal.isAlertTriggered) IqooYellow else NominalGreen
+                    text = "Phone Health",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedGray
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "$tempInt°C · $healthLabel",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = healthColor
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = batteryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedGray
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Battery ${thermal.batteryLevelPercent}% · ${if (thermal.isCharging) "Charging" else "Unplugged"} · Threshold ${thermal.thresholdCelsius}°C",
-                style = MaterialTheme.typography.labelMedium,
-                color = MutedGray
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = thermal.recommendedAction,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (thermal.isAlertTriggered) IqooYellow else CrispWhite
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onSimulate43C,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = IqooYellow,
-                        contentColor = CarbonBlack
-                    )
-                ) {
-                    Text("Simulate 43°C Alert")
+            if (thermal.isSimulatedOverride) {
+                TextButton(onClick = onReset) {
+                    Text("Reset", color = IqooYellow)
                 }
-                if (thermal.isSimulatedOverride) {
-                    OutlinedButton(onClick = onResetSensor) {
-                        Text("Live Sensor", color = CrispWhite)
-                    }
+            } else {
+                TextButton(onClick = onTestHeatAlert) {
+                    Text("Test Heat Alert", color = MutedGray)
                 }
             }
         }
@@ -441,7 +529,152 @@ private fun ThermalGuardCard(
 }
 
 @Composable
-private fun PermissionChecklistCard(
+private fun RecentReplyItem(log: ActionLogEntity) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = DarkCard,
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Text(
+                text = log.summary,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = CrispWhite
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = log.command,
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedGray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingCommandBar(
+    input: String,
+    isListening: Boolean,
+    onInputChange: (String) -> Unit,
+    onQuickChipClick: (QuickChip) -> Unit,
+    onMicClick: () -> Unit,
+    onSendClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(CarbonBlack.copy(alpha = 0.94f))
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 8.dp, bottom = 14.dp)
+    ) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(QUICK_ACTION_CHIPS) { chip ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = DarkCard,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onQuickChipClick(chip) }
+                ) {
+                    Text(
+                        text = chip.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CrispWhite,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = DarkCard,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isListening) IqooYellow else HairlineBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (input.isEmpty()) {
+                        Text(
+                            text = if (isListening) "Listening..." else "Ask Hey iQ...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedGray
+                        )
+                    }
+                    BasicTextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = CrispWhite),
+                        cursorBrush = SolidColor(IqooYellow),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onSendClick() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (isListening) IqooYellow.copy(alpha = 0.2f) else ElevatedDarkCard)
+                        .clickable(onClick = onMicClick)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = "Voice input",
+                        tint = IqooYellow,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(IqooYellow)
+                        .clickable(onClick = onSendClick)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Send",
+                        tint = CarbonBlack,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsSheetContent(
     status: PermissionStatusSnapshot,
     onRequestOverlay: () -> Unit,
     onRequestAccessibility: () -> Unit,
@@ -450,36 +683,41 @@ private fun PermissionChecklistCard(
     onRequestDnd: () -> Unit,
     onRequestNotifications: () -> Unit
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DarkCard),
-        border = BorderStroke(1.dp, DividerHairline),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = 28.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "Device Permissions Checklist",
-                style = MaterialTheme.typography.titleMedium,
-                color = CrispWhite
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Permissions",
+            style = MaterialTheme.typography.titleLarge,
+            color = CrispWhite
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Enable these so Hey iQ can float over games, hear your voice, and toggle settings.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MutedGray
+        )
+        Spacer(modifier = Modifier.height(16.dp))
 
-            PermissionItemRow("Display Over Other Apps", status.overlayGranted, onRequestOverlay)
-            HorizontalDivider(color = DividerHairline)
-            PermissionItemRow("Hey iQ Accessibility Engine", status.accessibilityGranted, onRequestAccessibility)
-            HorizontalDivider(color = DividerHairline)
-            PermissionItemRow("Microphone (Voice Commands)", status.microphoneGranted, onRequestMic)
-            HorizontalDivider(color = DividerHairline)
-            PermissionItemRow("Camera (Vision Scanner)", status.cameraGranted, onRequestCamera)
-            HorizontalDivider(color = DividerHairline)
-            PermissionItemRow("Do Not Disturb Policy Access", status.dndAccessGranted, onRequestDnd)
-            HorizontalDivider(color = DividerHairline)
-            PermissionItemRow("Foreground Service Notifications", status.notificationsGranted, onRequestNotifications)
-        }
+        PermissionSheetRow("Display over other apps", status.overlayGranted, onRequestOverlay)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Accessibility assistant", status.accessibilityGranted, onRequestAccessibility)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Microphone", status.microphoneGranted, onRequestMic)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Camera scan", status.cameraGranted, onRequestCamera)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Do Not Disturb control", status.dndAccessGranted, onRequestDnd)
+        HorizontalDivider(color = HairlineBorder)
+        PermissionSheetRow("Notifications", status.notificationsGranted, onRequestNotifications)
     }
 }
 
 @Composable
-private fun PermissionItemRow(
+private fun PermissionSheetRow(
     title: String,
     granted: Boolean,
     onAction: () -> Unit
@@ -487,7 +725,7 @@ private fun PermissionItemRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -500,58 +738,20 @@ private fun PermissionItemRow(
         if (granted) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "Granted",
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Enabled",
                     tint = NominalGreen,
                     modifier = Modifier.size(16.dp)
                 )
-                Text("Granted", style = MaterialTheme.typography.labelMedium, color = NominalGreen)
+                Text("Enabled", style = MaterialTheme.typography.labelMedium, color = NominalGreen)
             }
         } else {
             TextButton(onClick = onAction) {
-                Text("Enable", color = IqooYellow, style = MaterialTheme.typography.labelMedium)
+                Text("Allow", color = IqooYellow, style = MaterialTheme.typography.labelMedium)
             }
-        }
-    }
-}
-
-@Composable
-private fun ActionLogRow(log: ActionLogEntity) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DarkCard),
-        border = BorderStroke(1.dp, DividerHairline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = log.route,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (log.success) IqooYellow else AlertRed
-                )
-                Text(
-                    text = "${log.latencyMs}ms",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MutedGray
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = log.command,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = CrispWhite
-            )
-            Text(
-                text = log.summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MutedGray
-            )
         }
     }
 }

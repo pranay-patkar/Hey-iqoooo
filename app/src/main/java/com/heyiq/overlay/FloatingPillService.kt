@@ -28,11 +28,11 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.heyiq.AppContainer
 import com.heyiq.HeyIqApp
 import com.heyiq.MainActivity
 import com.heyiq.R
 import com.heyiq.ui.theme.HeyIqTheme
-import com.heyiq.voice.VoiceTranscriptEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,9 +40,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * ForegroundService hosting a draggable Jetpack Compose Floating Pill inside WindowManager.
- * Properly wires LifecycleOwner, SavedStateRegistryOwner, and ViewModelStoreOwner so
- * Compose renders safely over full-screen apps and games without crashing.
+ * ForegroundService hosting a draggable Jetpack Compose Floating Pill inside WindowManager
+ * and expanding the pill whenever "Hey iQ" voice wake is detected.
  */
 class FloatingPillService :
     LifecycleService(),
@@ -78,17 +77,8 @@ class FloatingPillService :
         val container = (application as HeyIqApp).container
 
         lifecycleScope.launch {
-            container.voiceCommandManager.events.collect { event ->
-                when (event) {
-                    is VoiceTranscriptEvent.Partial ->
-                        container.agentOrchestrator.setListening(true, event.text)
-                    is VoiceTranscriptEvent.Final -> {
-                        container.agentOrchestrator.setListening(false)
-                        container.agentOrchestrator.handleCommand(event.text)
-                    }
-                    is VoiceTranscriptEvent.Error ->
-                        container.agentOrchestrator.setListening(false)
-                }
+            container.wakeWordEngine.wakeEvents.collect {
+                setExpandedState(expanded = true)
             }
         }
 
@@ -99,6 +89,8 @@ class FloatingPillService :
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_STOP) {
+            val container = (application as HeyIqApp).container
+            container.wakeWordEngine.stop()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -107,6 +99,8 @@ class FloatingPillService :
 
     override fun onDestroy() {
         _isRunning.value = false
+        val container = (application as HeyIqApp).container
+        container.wakeWordEngine.stop()
         overlayView?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -115,7 +109,7 @@ class FloatingPillService :
         super.onDestroy()
     }
 
-    private fun attachOverlayView(container: com.heyiq.AppContainer) {
+    private fun attachOverlayView(container: AppContainer) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -124,9 +118,9 @@ class FloatingPillService :
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 48
-            y = 140
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = 72
         }
         layoutParams = params
 
@@ -141,18 +135,21 @@ class FloatingPillService :
                     FloatingPillUi(
                         state = pillState,
                         expanded = isExpanded,
-                        onToggleExpand = { toggleExpandedState() },
+                        onToggleExpand = { setExpandedState(!isExpanded) },
                         onDrag = { dx, dy -> updateOverlayPosition(dx, dy) },
                         onVoiceTap = {
-                            container.agentOrchestrator.setListening(true)
-                            container.voiceCommandManager.startListening()
+                            container.triggerLightHaptic()
+                            container.startManualVoiceCapture()
                         },
                         onQuickCommand = { cmd ->
                             lifecycleScope.launch {
                                 container.agentOrchestrator.handleCommand(cmd)
                             }
                         },
-                        onDismissService = { stopSelf() }
+                        onDismissService = {
+                            container.wakeWordEngine.stop()
+                            stopSelf()
+                        }
                     )
                 }
             }
@@ -162,8 +159,8 @@ class FloatingPillService :
         windowManager.addView(composeView, params)
     }
 
-    private fun toggleExpandedState() {
-        isExpanded = !isExpanded
+    private fun setExpandedState(expanded: Boolean) {
+        isExpanded = expanded
         val params = layoutParams ?: return
         val view = overlayView ?: return
         params.flags = if (isExpanded) {

@@ -30,6 +30,7 @@ class DashboardViewModel(
     val pillState: StateFlow<PillUiState> = container.agentOrchestrator.pillState
     val isPillRunning: StateFlow<Boolean> = FloatingPillService.isRunning
     val isListening: StateFlow<Boolean> = container.voiceCommandManager.isListening
+    val isVoiceWakeEnabled: StateFlow<Boolean> = container.wakeWordEngine.isActive
 
     val actionLogs: StateFlow<List<ActionLogEntity>> =
         container.database.actionLogDao()
@@ -49,15 +50,10 @@ class DashboardViewModel(
                 when (event) {
                     is VoiceTranscriptEvent.Partial -> {
                         _consoleInput.value = event.text
-                        container.agentOrchestrator.setListening(true, event.text)
                     }
-                    is VoiceTranscriptEvent.Final -> {
-                        _consoleInput.value = event.text
-                        container.agentOrchestrator.setListening(false)
-                        submitCommand(event.text)
-                    }
+                    is VoiceTranscriptEvent.Final,
                     is VoiceTranscriptEvent.Error -> {
-                        container.agentOrchestrator.setListening(false)
+                        _consoleInput.value = ""
                     }
                 }
             }
@@ -75,6 +71,9 @@ class DashboardViewModel(
     fun submitCommand(commandText: String = _consoleInput.value) {
         val trimmed = commandText.trim()
         if (trimmed.isEmpty()) return
+        if (commandText == _consoleInput.value) {
+            _consoleInput.value = ""
+        }
         viewModelScope.launch {
             container.agentOrchestrator.handleCommand(trimmed)
         }
@@ -82,16 +81,31 @@ class DashboardViewModel(
 
     fun toggleVoiceInput() {
         if (container.voiceCommandManager.isListening.value) {
-            container.voiceCommandManager.stopListening()
-            container.agentOrchestrator.setListening(false)
+            container.stopManualVoiceCapture()
         } else {
-            container.agentOrchestrator.setListening(true)
-            container.voiceCommandManager.startListening()
+            container.startManualVoiceCapture()
         }
+    }
+
+    fun toggleVoiceWake(context: Context) {
+        if (container.wakeWordEngine.isActive.value) {
+            container.wakeWordEngine.stop()
+            return
+        }
+
+        val status = PermissionHelper.checkAll(context)
+        if (!status.microphoneGranted) return
+
+        // Start foreground service so hands-free wake works over any app and wakes the pill
+        if (status.overlayGranted && !FloatingPillService.isRunning.value) {
+            FloatingPillService.start(context)
+        }
+        container.wakeWordEngine.start()
     }
 
     fun toggleFloatingPill(context: Context) {
         if (FloatingPillService.isRunning.value) {
+            container.wakeWordEngine.stop()
             FloatingPillService.stop(context)
         } else if (PermissionHelper.checkAll(context).overlayGranted) {
             FloatingPillService.start(context)

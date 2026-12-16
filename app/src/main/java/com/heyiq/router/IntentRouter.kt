@@ -117,11 +117,11 @@ class IntentRouter(
         }
 
         // 5. Battery & Thermal Telemetry check (e.g., "check battery temperature")
-        if (lower.contains("temperature") || lower.contains("thermal") || lower.contains("battery temp")) {
+        if (lower.contains("temperature") || lower.contains("thermal") || lower.contains("battery temp") || lower.contains("check temp")) {
             val snap = thermalBatteryMonitor.thermalState.value
             val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            val chargingText = if (snap.isCharging) "charging" else "on battery"
-            val summary = "Battery ${snap.temperatureCelsius}°C (${snap.batteryLevelPercent}%, $chargingText) · ${snap.recommendedAction}"
+            val tempLabel = if (snap.isAlertTriggered) "Getting warm" else "Cool"
+            val summary = "${snap.temperatureCelsius.toInt()}°C · $tempLabel (Battery ${snap.batteryLevelPercent}%)"
             return CommandResult.LocalExecuted(summary, ExecutionTier.STANDARD_API, latency)
         }
 
