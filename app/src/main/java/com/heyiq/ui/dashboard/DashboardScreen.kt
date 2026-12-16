@@ -110,7 +110,8 @@ fun DashboardScreen(
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val thermal by viewModel.thermalState.collectAsStateWithLifecycle()
     val isPillRunning by viewModel.isPillRunning.collectAsStateWithLifecycle()
-    val isVoiceWakeEnabled by viewModel.isVoiceWakeEnabled.collectAsStateWithLifecycle()
+    val isVoiceWakePreferred by viewModel.isVoiceWakePreferred.collectAsStateWithLifecycle()
+    val isVoiceWakeActive by viewModel.isVoiceWakeActive.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val consoleInput by viewModel.consoleInput.collectAsStateWithLifecycle()
     val logs by viewModel.actionLogs.collectAsStateWithLifecycle()
@@ -128,16 +129,19 @@ fun DashboardScreen(
         } else {
             pendingEnableVoiceWake = false
         }
+        viewModel.ensureAlwaysOnActive(context)
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissions(context)
+                viewModel.ensureAlwaysOnActive(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         viewModel.refreshPermissions(context)
+        viewModel.ensureAlwaysOnActive(context)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
@@ -199,7 +203,7 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            val activeListening = isListening || isVoiceWakeEnabled
+                            val activeListening = isListening || isVoiceWakeActive
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
@@ -209,11 +213,24 @@ fun DashboardScreen(
                             Text(
                                 text = when {
                                     isListening -> "Listening..."
-                                    isVoiceWakeEnabled -> "Listening for \"Hey iQ\""
+                                    isVoiceWakeActive -> "Listening for \"Hey iQ\""
                                     else -> "Ready"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedGray
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = DarkCard,
+                            border = BorderStroke(1.dp, HairlineBorder)
+                        ) {
+                            Text(
+                                text = viewModel.aiStatusLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MutedGray,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -316,14 +333,14 @@ fun DashboardScreen(
                 )
             }
 
-            // "Hey iQ" Voice Wake Toggle Card
+            // "Hey iQ" Voice Wake Toggle Card (persisted & auto-started by default)
             item {
                 ToggleSettingCard(
                     title = "\"Hey iQ\" Voice Wake",
                     subtitle = "Say \"Hey iQ\" to wake & ask",
-                    checked = isVoiceWakeEnabled,
+                    checked = isVoiceWakePreferred,
                     onCheckedChange = {
-                        if (!isVoiceWakeEnabled && !permissions.microphoneGranted) {
+                        if (!isVoiceWakePreferred && !permissions.microphoneGranted) {
                             pendingEnableVoiceWake = true
                             runtimePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } else {

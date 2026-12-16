@@ -118,8 +118,8 @@ class CloudPlannerClient(
             lower.contains("scroll") ->
                 "Scrolled screen"
             else -> {
-                actions += AgentAction.Done("Handled: $prompt")
-                "Prepared steps for \"$prompt\""
+                actions += AgentAction.Done("Completed offline fallback")
+                "I'm offline right now. Try asking for alarms, timers, volume, apps, or phone health."
             }
         }
 

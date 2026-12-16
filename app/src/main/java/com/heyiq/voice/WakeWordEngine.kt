@@ -1,12 +1,15 @@
 package com.heyiq.voice
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -36,17 +39,26 @@ interface WakeWordEngine {
 }
 
 /**
- * Hands-free "Hey iQ" wake-word listener using Android SpeechRecognizer
- * (preferring offline recognition) with safe restart backoff and phonetic matching.
+ * Always-on offline-preferred "Hey iQ" wake-word listener using Android SpeechRecognizer
+ * on the Main looper, holding a lightweight PARTIAL_WAKE_LOCK while active and backing off
+ * safely on transient recognition errors.
  */
 class OfflineWakeWordEngine(
-    private val context: Context
+    context: Context
 ) : WakeWordEngine {
 
+    private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val notificationManager =
+        appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+
     private var recognizer: SpeechRecognizer? = null
+    private var partialWakeLock: PowerManager.WakeLock? = null
     private var isPausedForCommand = false
     private var consecutiveErrors = 0
+    private var beepMutedByUs = false
 
     private val _isActive = MutableStateFlow(false)
     override val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
@@ -65,8 +77,9 @@ class OfflineWakeWordEngine(
 
     override fun start() {
         mainHandler.post {
-            if (!hasMicPermission() || !SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (!hasMicPermission() || !SpeechRecognizer.isRecognitionAvailable(appContext)) {
                 _isActive.value = false
+                releasePartialWakeLock()
                 return@post
             }
             if (_isActive.value) return@post
@@ -74,6 +87,7 @@ class OfflineWakeWordEngine(
             isPausedForCommand = false
             consecutiveErrors = 0
             _isActive.value = true
+            acquirePartialWakeLock()
             beginListeningCycle()
         }
     }
@@ -84,7 +98,9 @@ class OfflineWakeWordEngine(
             isPausedForCommand = false
             consecutiveErrors = 0
             mainHandler.removeCallbacks(restartRunnable)
+            restoreNotificationBeep()
             destroyRecognizer()
+            releasePartialWakeLock()
         }
     }
 
@@ -93,6 +109,7 @@ class OfflineWakeWordEngine(
             if (!_isActive.value) return@post
             isPausedForCommand = true
             mainHandler.removeCallbacks(restartRunnable)
+            restoreNotificationBeep()
             destroyRecognizer()
         }
     }
@@ -102,7 +119,8 @@ class OfflineWakeWordEngine(
             if (!_isActive.value) return@post
             if (!isPausedForCommand) return@post
             isPausedForCommand = false
-            scheduleRestart(delayMs = 500L)
+            consecutiveErrors = 0
+            scheduleRestart(delayMs = 450L)
         }
     }
 
@@ -119,7 +137,7 @@ class OfflineWakeWordEngine(
         if (!_isActive.value || isPausedForCommand || !hasMicPermission()) return
 
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
                 setRecognitionListener(wakeListener)
             }
         }
@@ -135,12 +153,20 @@ class OfflineWakeWordEngine(
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
 
+        suppressNotificationBeepIfPermitted()
         runCatching {
             recognizer?.startListening(intent)
         }.onFailure {
+            restoreNotificationBeep()
             destroyRecognizer()
-            scheduleRestart(delayMs = 1_500L)
+            scheduleRestart(delayMs = nextExponentialBackoffMs())
         }
+    }
+
+    private fun nextExponentialBackoffMs(): Long {
+        consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(4)
+        val shift = (consecutiveErrors - 1).coerceIn(0, 3)
+        return (400L * (1 shl shift)).coerceIn(400L, 1_500L)
     }
 
     private fun scheduleRestart(delayMs: Long) {
@@ -158,9 +184,59 @@ class OfflineWakeWordEngine(
         recognizer = null
     }
 
+    private fun acquirePartialWakeLock() {
+        runCatching {
+            if (partialWakeLock == null) {
+                partialWakeLock = powerManager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "HeyIQ::WakeWordPartialLock"
+                ).apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (partialWakeLock?.isHeld == false) {
+                partialWakeLock?.acquire()
+            }
+        }
+    }
+
+    private fun releasePartialWakeLock() {
+        runCatching {
+            partialWakeLock?.let { lock ->
+                if (lock.isHeld) lock.release()
+            }
+        }
+        partialWakeLock = null
+    }
+
+    private fun suppressNotificationBeepIfPermitted() {
+        if (beepMutedByUs) return
+        if (!notificationManager.isNotificationPolicyAccessGranted) return
+        runCatching {
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_NOTIFICATION,
+                AudioManager.ADJUST_MUTE,
+                0
+            )
+            beepMutedByUs = true
+        }
+    }
+
+    private fun restoreNotificationBeep() {
+        if (!beepMutedByUs) return
+        runCatching {
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_NOTIFICATION,
+                AudioManager.ADJUST_UNMUTE,
+                0
+            )
+        }
+        beepMutedByUs = false
+    }
+
     private fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
-            context,
+            appContext,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
     }
@@ -168,6 +244,7 @@ class OfflineWakeWordEngine(
     private val wakeListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             consecutiveErrors = 0
+            restoreNotificationBeep()
         }
 
         override fun onBeginningOfSpeech() = Unit
@@ -176,6 +253,7 @@ class OfflineWakeWordEngine(
         override fun onEndOfSpeech() = Unit
 
         override fun onError(error: Int) {
+            restoreNotificationBeep()
             if (!_isActive.value || isPausedForCommand) return
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
@@ -183,21 +261,17 @@ class OfflineWakeWordEngine(
                 return
             }
 
-            consecutiveErrors++
-            val backoffMs = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 550L
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                SpeechRecognizer.ERROR_CLIENT -> {
-                    destroyRecognizer()
-                    (1_000L * consecutiveErrors.coerceAtMost(4))
-                }
-                else -> (1_500L * consecutiveErrors.coerceAtMost(5))
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_CLIENT
+            ) {
+                destroyRecognizer()
             }
-            scheduleRestart(backoffMs)
+
+            scheduleRestart(nextExponentialBackoffMs())
         }
 
         override fun onResults(results: Bundle?) {
+            restoreNotificationBeep()
             if (!_isActive.value || isPausedForCommand) return
 
             val candidates = results
@@ -207,19 +281,18 @@ class OfflineWakeWordEngine(
             val detected = candidates.firstNotNullOfOrNull { extractWakePhrase(it) }
             if (detected != null) {
                 consecutiveErrors = 0
+                // Pause immediately before emitting so TTS greeting / command capture never hears wake mic
+                isPausedForCommand = true
+                destroyRecognizer()
                 _wakeEvents.tryEmit(
                     WakeDetectionEvent(
                         timestampMs = System.currentTimeMillis(),
                         inlineCommand = detected.inlineCommand
                     )
                 )
-                // If an inline command was included, continue wake listening after a brief pause;
-                // if wake-only, FloatingPillService will pause wake engine while capturing command.
-                if (detected.inlineCommand != null) {
-                    scheduleRestart(delayMs = 900L)
-                }
             } else {
-                scheduleRestart(delayMs = 450L)
+                consecutiveErrors = 0
+                scheduleRestart(delayMs = 400L)
             }
         }
 
@@ -229,7 +302,7 @@ class OfflineWakeWordEngine(
 
     companion object {
         private val WAKE_PHRASE_REGEX = Regex(
-            """\b(?:hey\s+eye\s+q|hey\s+i\s+q|hey\s+iqoo|hey\s+iq|hey\s+ik|hi\s+iq)\b[\s,.:;!?-]*""",
+            """\b(?:hey\s+eye\s+q|hey\s+i\s+q|hey\s+iqoo|hey\s+iq|hey\s+ik|hi\s+iq|ok\s+iq)\b[\s,.:;!?-]*""",
             RegexOption.IGNORE_CASE
         )
 

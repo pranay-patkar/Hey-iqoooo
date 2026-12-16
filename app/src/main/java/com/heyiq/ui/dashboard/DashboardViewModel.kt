@@ -30,7 +30,9 @@ class DashboardViewModel(
     val pillState: StateFlow<PillUiState> = container.agentOrchestrator.pillState
     val isPillRunning: StateFlow<Boolean> = FloatingPillService.isRunning
     val isListening: StateFlow<Boolean> = container.voiceCommandManager.isListening
-    val isVoiceWakeEnabled: StateFlow<Boolean> = container.wakeWordEngine.isActive
+    val isVoiceWakePreferred: StateFlow<Boolean> = container.voiceWakePreferences.isVoiceWakeEnabled
+    val isVoiceWakeActive: StateFlow<Boolean> = container.wakeWordEngine.isActive
+    val aiStatusLabel: String = container.localAiEngine.slmAdapter.statusLabel
 
     val actionLogs: StateFlow<List<ActionLogEntity>> =
         container.database.actionLogDao()
@@ -64,6 +66,25 @@ class DashboardViewModel(
         _permissions.value = PermissionHelper.checkAll(context)
     }
 
+    /**
+     * Automatically starts FloatingPillService + hands-free "Hey iQ" wake detection
+     * as soon as RECORD_AUDIO and SYSTEM_ALERT_WINDOW are granted when voice_wake_enabled is true.
+     */
+    fun ensureAlwaysOnActive(context: Context) {
+        val status = PermissionHelper.checkAll(context)
+        _permissions.value = status
+
+        if (!container.voiceWakePreferences.isEnabled()) return
+
+        if (status.overlayGranted && status.microphoneGranted) {
+            if (!FloatingPillService.isRunning.value || !container.wakeWordEngine.isActive.value) {
+                FloatingPillService.start(context)
+            }
+        } else if (status.microphoneGranted && !container.wakeWordEngine.isActive.value) {
+            container.wakeWordEngine.start()
+        }
+    }
+
     fun onConsoleInputChanged(value: String) {
         _consoleInput.value = value
     }
@@ -88,24 +109,26 @@ class DashboardViewModel(
     }
 
     fun toggleVoiceWake(context: Context) {
-        if (container.wakeWordEngine.isActive.value) {
+        val currentlyPreferred = container.voiceWakePreferences.isEnabled()
+        if (currentlyPreferred) {
+            container.voiceWakePreferences.setEnabled(false)
             container.wakeWordEngine.stop()
             return
         }
 
+        container.voiceWakePreferences.setEnabled(true)
         val status = PermissionHelper.checkAll(context)
         if (!status.microphoneGranted) return
 
-        // Start foreground service so hands-free wake works over any app and wakes the pill
-        if (status.overlayGranted && !FloatingPillService.isRunning.value) {
+        if (status.overlayGranted) {
             FloatingPillService.start(context)
+        } else {
+            container.wakeWordEngine.start()
         }
-        container.wakeWordEngine.start()
     }
 
     fun toggleFloatingPill(context: Context) {
         if (FloatingPillService.isRunning.value) {
-            container.wakeWordEngine.stop()
             FloatingPillService.stop(context)
         } else if (PermissionHelper.checkAll(context).overlayGranted) {
             FloatingPillService.start(context)

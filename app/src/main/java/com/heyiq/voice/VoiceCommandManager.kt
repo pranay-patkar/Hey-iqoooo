@@ -120,6 +120,13 @@ class VoiceCommandManager(private val context: Context) {
                 .orEmpty()
             if (best.isNotEmpty()) {
                 _events.tryEmit(VoiceTranscriptEvent.Final(best))
+            } else {
+                _events.tryEmit(
+                    VoiceTranscriptEvent.Error(
+                        code = SpeechRecognizer.ERROR_NO_MATCH,
+                        message = "No speech recognized"
+                    )
+                )
             }
         }
 

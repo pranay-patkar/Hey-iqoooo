@@ -1,11 +1,13 @@
 package com.heyiq.overlay
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
@@ -14,14 +16,12 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistry
@@ -36,12 +36,11 @@ import com.heyiq.ui.theme.HeyIqTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * ForegroundService hosting a draggable Jetpack Compose Floating Pill inside WindowManager
- * and expanding the pill whenever "Hey iQ" voice wake is detected.
+ * Always-on ForegroundService (microphone | specialUse) hosting the draggable
+ * golden-glow Floating Pill overlay and automatically keeping "Hey iQ" wake detection active.
  */
 class FloatingPillService :
     LifecycleService(),
@@ -59,7 +58,6 @@ class FloatingPillService :
     private lateinit var windowManager: WindowManager
     private var overlayView: ComposeView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    private var isExpanded by mutableStateOf(false)
 
     override fun onCreate() {
         savedStateRegistryController.performAttach()
@@ -76,24 +74,23 @@ class FloatingPillService :
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val container = (application as HeyIqApp).container
 
-        lifecycleScope.launch {
-            container.wakeWordEngine.wakeEvents.collect {
-                setExpandedState(expanded = true)
-            }
-        }
-
         attachOverlayView(container)
         _isRunning.value = true
+        ensureWakeListeningIfPreferred(container)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        val container = (application as HeyIqApp).container
+
         if (intent?.action == ACTION_STOP) {
-            val container = (application as HeyIqApp).container
             container.wakeWordEngine.stop()
             stopSelf()
             return START_NOT_STICKY
         }
+
+        startForegroundSafely()
+        ensureWakeListeningIfPreferred(container)
         return START_STICKY
     }
 
@@ -109,6 +106,17 @@ class FloatingPillService :
         super.onDestroy()
     }
 
+    private fun ensureWakeListeningIfPreferred(container: AppContainer) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasMic && container.voiceWakePreferences.isEnabled()) {
+            container.wakeWordEngine.start()
+        }
+    }
+
     private fun attachOverlayView(container: AppContainer) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -120,7 +128,7 @@ class FloatingPillService :
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = 72
+            y = 48
         }
         layoutParams = params
 
@@ -134,21 +142,17 @@ class FloatingPillService :
                     val pillState by container.agentOrchestrator.pillState.collectAsState()
                     FloatingPillUi(
                         state = pillState,
-                        expanded = isExpanded,
-                        onToggleExpand = { setExpandedState(!isExpanded) },
+                        onToggleExpandAndListen = {
+                            container.triggerLightHaptic()
+                            container.startManualVoiceCapture()
+                        },
                         onDrag = { dx, dy -> updateOverlayPosition(dx, dy) },
                         onVoiceTap = {
                             container.triggerLightHaptic()
                             container.startManualVoiceCapture()
                         },
-                        onQuickCommand = { cmd ->
-                            lifecycleScope.launch {
-                                container.agentOrchestrator.handleCommand(cmd)
-                            }
-                        },
-                        onDismissService = {
-                            container.wakeWordEngine.stop()
-                            stopSelf()
+                        onDismissActiveBar = {
+                            container.agentOrchestrator.dismissActiveBar()
                         }
                     )
                 }
@@ -157,20 +161,6 @@ class FloatingPillService :
 
         overlayView = composeView
         windowManager.addView(composeView, params)
-    }
-
-    private fun setExpandedState(expanded: Boolean) {
-        isExpanded = expanded
-        val params = layoutParams ?: return
-        val view = overlayView ?: return
-        params.flags = if (isExpanded) {
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        }
-        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun updateOverlayPosition(dx: Float, dy: Float) {
@@ -199,12 +189,21 @@ class FloatingPillService :
             .setContentIntent(pendingIntent)
             .build()
 
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
+            val fgsTypes = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
+            }
+            startForeground(NOTIFICATION_ID, notification, fgsTypes)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

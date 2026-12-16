@@ -16,10 +16,13 @@ import com.heyiq.hardware.ShizukuBridge
 import com.heyiq.hardware.SystemControlExecutor
 import com.heyiq.hardware.ThermalBatteryMonitor
 import com.heyiq.router.IntentRouter
+import com.heyiq.router.LocalAiEngine
 import com.heyiq.storage.HeyIqDatabase
+import com.heyiq.voice.OfflineVoiceSpeaker
 import com.heyiq.voice.OfflineWakeWordEngine
 import com.heyiq.voice.VoiceCommandManager
 import com.heyiq.voice.VoiceTranscriptEvent
+import com.heyiq.voice.VoiceWakePreferences
 import com.heyiq.voice.WakeDetectionEvent
 import com.heyiq.voice.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
@@ -34,19 +37,27 @@ class AppContainer(private val appContext: Context) {
     val systemControlExecutor: SystemControlExecutor = SystemControlExecutor(appContext, shizukuBridge)
     val thermalBatteryMonitor: ThermalBatteryMonitor = ThermalBatteryMonitor(appContext)
     val cloudPlannerClient: CloudPlannerClient = CloudPlannerClient()
-    val intentRouter: IntentRouter = IntentRouter(
+    val localAiEngine: LocalAiEngine = LocalAiEngine(
+        context = appContext,
         systemControlExecutor = systemControlExecutor,
-        thermalBatteryMonitor = thermalBatteryMonitor,
+        thermalBatteryMonitor = thermalBatteryMonitor
+    )
+    val intentRouter: IntentRouter = IntentRouter(
+        localAiEngine = localAiEngine,
         cloudPlannerClient = cloudPlannerClient
     )
+    val voiceWakePreferences: VoiceWakePreferences = VoiceWakePreferences(appContext)
+    val offlineVoiceSpeaker: OfflineVoiceSpeaker = OfflineVoiceSpeaker(appContext)
+    val voiceCommandManager: VoiceCommandManager = VoiceCommandManager(appContext)
+    val wakeWordEngine: WakeWordEngine = OfflineWakeWordEngine(appContext)
     val agentOrchestrator: AgentOrchestrator = AgentOrchestrator(
         intentRouter = intentRouter,
         systemControlExecutor = systemControlExecutor,
         thermalBatteryMonitor = thermalBatteryMonitor,
-        actionLogDao = database.actionLogDao()
+        actionLogDao = database.actionLogDao(),
+        voiceSpeaker = offlineVoiceSpeaker,
+        wakeWordEngine = wakeWordEngine
     )
-    val voiceCommandManager: VoiceCommandManager = VoiceCommandManager(appContext)
-    val wakeWordEngine: WakeWordEngine = OfflineWakeWordEngine(appContext)
     val visionTextExtractor: VisionTextExtractor = VisionTextExtractor(agentOrchestrator)
 
     private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -68,7 +79,6 @@ class AppContainer(private val appContext: Context) {
                     is VoiceTranscriptEvent.Final -> {
                         agentOrchestrator.setListening(false)
                         agentOrchestrator.handleCommand(event.text)
-                        wakeWordEngine.resumeAfterCommandCapture()
                     }
                     is VoiceTranscriptEvent.Error -> {
                         agentOrchestrator.setListening(false)
@@ -86,13 +96,14 @@ class AppContainer(private val appContext: Context) {
     }
 
     fun startManualVoiceCapture() {
+        agentOrchestrator.setListening(true)
         coordinatorScope.launch {
+            offlineVoiceSpeaker.stop()
             val wasWakeActive = wakeWordEngine.isActive.value
             if (wasWakeActive) {
                 wakeWordEngine.pauseForCommandCapture()
-                delay(180L)
+                delay(160L)
             }
-            agentOrchestrator.setListening(true)
             voiceCommandManager.startListening()
         }
     }
@@ -123,20 +134,27 @@ class AppContainer(private val appContext: Context) {
         thermalBatteryMonitor.stopMonitoring()
         wakeWordEngine.stop()
         voiceCommandManager.release()
+        offlineVoiceSpeaker.release()
     }
 
     private suspend fun handleWakeWordTriggered(wakeEvent: WakeDetectionEvent) {
         wakeDeviceScreen()
         triggerLightHaptic()
+        offlineVoiceSpeaker.stop()
 
         val inlineCmd = wakeEvent.inlineCommand
         if (!inlineCmd.isNullOrBlank()) {
-            agentOrchestrator.setListening(true, inlineCmd)
+            // Single-shot command: skip greeting, execute immediately, speak short result
             agentOrchestrator.handleCommand(inlineCmd)
         } else {
+            // Wake-only: greet aloud, wait for TTS completion, then listen for follow-up
             wakeWordEngine.pauseForCommandCapture()
+            val greeting = offlineVoiceSpeaker.nextWakeGreeting()
+            agentOrchestrator.setGreeting(greeting)
+            offlineVoiceSpeaker.speakAndAwait(greeting)
+
             agentOrchestrator.setListening(true, "Listening...")
-            delay(180L)
+            delay(120L)
             voiceCommandManager.startListening()
         }
     }
@@ -167,7 +185,7 @@ class AppContainer(private val appContext: Context) {
     }
 
     companion object {
-        private const val SCREEN_WAKE_TIMEOUT_MS = 6_000L
+        private const val SCREEN_WAKE_TIMEOUT_MS = 8_000L
     }
 }
 
