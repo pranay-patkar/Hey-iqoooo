@@ -49,7 +49,7 @@ class WakeScreenActivity : ComponentActivity() {
 
                 LaunchedEffect(pillState.isAwakeBarVisible) {
                     if (!pillState.isAwakeBarVisible) {
-                        delay(240L)
+                        delay(300L)
                         if (!container.agentOrchestrator.pillState.value.isAwakeBarVisible) {
                             finishAndSuppressAnimation()
                         }
@@ -65,7 +65,6 @@ class WakeScreenActivity : ComponentActivity() {
                     },
                     onDismiss = {
                         container.dismissWakeSession()
-                        finishAndSuppressAnimation()
                     }
                 )
             }

@@ -8,8 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -22,6 +26,7 @@ import com.heyiq.ui.dashboard.DashboardViewModel
 import com.heyiq.ui.theme.CarbonBlack
 import com.heyiq.ui.theme.HeyIqTheme
 import com.heyiq.voice.WakeForegroundService
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,6 +40,21 @@ class MainActivity : ComponentActivity() {
                 val pillState by container.agentOrchestrator.pillState.collectAsState()
                 val serviceOverlayAttached by WakeForegroundService.isOverlayAttached.collectAsState()
                 val lockActivityShowing by WakeScreenActivity.isShowing.collectAsState()
+
+                var showInAppWakeOverlay by remember { mutableStateOf(false) }
+
+                LaunchedEffect(pillState.isAwakeBarVisible, serviceOverlayAttached, lockActivityShowing) {
+                    if (pillState.isAwakeBarVisible && !serviceOverlayAttached && !lockActivityShowing) {
+                        showInAppWakeOverlay = true
+                    } else if (!pillState.isAwakeBarVisible && showInAppWakeOverlay) {
+                        delay(300L)
+                        if (!container.agentOrchestrator.pillState.value.isAwakeBarVisible) {
+                            showInAppWakeOverlay = false
+                        }
+                    } else if (serviceOverlayAttached || lockActivityShowing) {
+                        showInAppWakeOverlay = false
+                    }
+                }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     Surface(
@@ -58,12 +78,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Render in-app full-screen golden glow overlay if Try "Hey iQ" Now is tapped
-                    // before system overlay permission or WakeForegroundService is active.
-                    if (pillState.isAwakeBarVisible && !serviceOverlayAttached && !lockActivityShowing) {
+                    // Render in-app full-screen liquid-gold glow overlay when Try "Hey iQ" Now
+                    // is tapped before overlay permission or WakeForegroundService is active.
+                    if (showInAppWakeOverlay) {
                         WakeOverlayUi(
                             state = pillState,
-                            visible = true,
+                            visible = pillState.isAwakeBarVisible,
                             onCapsuleTap = {
                                 container.triggerLightHaptic()
                                 container.startManualVoiceCapture()

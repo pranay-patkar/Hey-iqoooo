@@ -188,10 +188,13 @@ class WakeForegroundService :
 
     private fun scheduleDetachOverlay() {
         if (overlayView == null) return
+        val container = (application as HeyIqApp).container
         detachJob?.cancel()
         detachJob = lifecycleScope.launch {
-            delay(240L)
-            removeOverlayImmediately()
+            delay(300L)
+            if (!container.agentOrchestrator.pillState.value.isAwakeBarVisible) {
+                removeOverlayImmediately()
+            }
         }
     }
 
