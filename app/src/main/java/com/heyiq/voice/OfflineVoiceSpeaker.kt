@@ -57,7 +57,7 @@ class OfflineVoiceSpeaker(context: Context) {
         return WAKE_GREETINGS[chosenIndex]
     }
 
-    suspend fun speakAndAwait(text: String) {
+    suspend fun speakAndAwait(text: String, timeoutMs: Long = DEFAULT_REPLY_WAIT_MS) {
         val clean = text.trim()
         if (clean.isEmpty()) return
 
@@ -70,7 +70,7 @@ class OfflineVoiceSpeaker(context: Context) {
             _isSpeaking.value = true
             val startedAt = System.currentTimeMillis()
             try {
-                val completed = withTimeoutOrNull(MAX_UTTERANCE_WAIT_MS) {
+                val completed = withTimeoutOrNull(timeoutMs) {
                     suspendCancellableCoroutine<Unit> { continuation ->
                         val finish: () -> Unit = {
                             if (continuation.isActive) {
@@ -97,8 +97,10 @@ class OfflineVoiceSpeaker(context: Context) {
                     true
                 }
                 if (completed == null) {
-                    Log.w(LOG_TAG, "TTS safety fallback timer (${MAX_UTTERANCE_WAIT_MS}ms) fired — moving to command listen")
-                    runCatching { engine.stop() }
+                    Log.w(LOG_TAG, "TTS safety fallback timer (${timeoutMs}ms) fired — proceeding")
+                    if (timeoutMs <= GREETING_WAIT_MS) {
+                        runCatching { engine.stop() }
+                    }
                 } else {
                     Log.d(LOG_TAG, "TTS done in ${System.currentTimeMillis() - startedAt}ms: '$clean'")
                 }
@@ -195,7 +197,8 @@ class OfflineVoiceSpeaker(context: Context) {
 
     companion object {
         private const val LOG_TAG = "HeyIQ_Voice"
-        private const val MAX_UTTERANCE_WAIT_MS = 2_500L
+        const val GREETING_WAIT_MS = 2_500L
+        private const val DEFAULT_REPLY_WAIT_MS = 5_000L
 
         private val WAKE_GREETINGS = listOf(
             "Yes, need any help?",

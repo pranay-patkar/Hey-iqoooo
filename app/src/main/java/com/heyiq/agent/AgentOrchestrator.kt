@@ -9,7 +9,6 @@ import com.heyiq.router.IntentRouter
 import com.heyiq.storage.ActionLogDao
 import com.heyiq.storage.ActionLogEntity
 import com.heyiq.voice.OfflineVoiceSpeaker
-import com.heyiq.voice.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,7 +33,8 @@ data class PillUiState(
     val headline: String = "Hey iQ",
     val detail: String = "Ready",
     val lastLatencyMs: Long? = null,
-    val isAwakeBarVisible: Boolean = false
+    val isAwakeBarVisible: Boolean = false,
+    val isTypingMode: Boolean = false
 )
 
 class AgentOrchestrator(
@@ -42,8 +42,7 @@ class AgentOrchestrator(
     private val systemControlExecutor: SystemControlExecutor,
     private val thermalBatteryMonitor: ThermalBatteryMonitor,
     private val actionLogDao: ActionLogDao,
-    private val voiceSpeaker: OfflineVoiceSpeaker,
-    private val wakeWordEngine: WakeWordEngine
+    private val voiceSpeaker: OfflineVoiceSpeaker
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var autoCollapseJob: Job? = null
@@ -60,14 +59,16 @@ class AgentOrchestrator(
                         mode = PillVisualMode.THERMAL_ALERT,
                         headline = "${thermal.temperatureCelsius.toInt()}°C · Getting warm",
                         detail = thermal.recommendedAction,
-                        isAwakeBarVisible = true
+                        isAwakeBarVisible = true,
+                        isTypingMode = false
                     )
                 } else if (_pillState.value.mode == PillVisualMode.THERMAL_ALERT) {
                     _pillState.value = PillUiState(
                         mode = PillVisualMode.IDLE,
                         headline = "Hey iQ",
                         detail = "Running cool (${thermal.temperatureCelsius.toInt()}°C)",
-                        isAwakeBarVisible = true
+                        isAwakeBarVisible = true,
+                        isTypingMode = false
                     )
                     scheduleAutoCollapse()
                 }
@@ -81,7 +82,8 @@ class AgentOrchestrator(
             mode = PillVisualMode.GREETING,
             headline = "Hey iQ",
             detail = greetingText,
-            isAwakeBarVisible = true
+            isAwakeBarVisible = true,
+            isTypingMode = false
         )
     }
 
@@ -92,27 +94,46 @@ class AgentOrchestrator(
                 mode = PillVisualMode.LISTENING,
                 headline = "Hey iQ",
                 detail = partialText.ifBlank { "Listening..." },
-                isAwakeBarVisible = true
+                isAwakeBarVisible = true,
+                isTypingMode = false
             )
         } else if (_pillState.value.mode == PillVisualMode.LISTENING) {
             _pillState.value = PillUiState(
                 mode = PillVisualMode.IDLE,
                 headline = "Hey iQ",
                 detail = "Ready",
-                isAwakeBarVisible = false
+                isAwakeBarVisible = false,
+                isTypingMode = false
             )
         }
     }
 
-    fun showTransientNoticeAndCollapse(headline: String, detail: String) {
+    fun setTypingMode(enabled: Boolean) {
+        autoCollapseJob?.cancel()
+        _pillState.value = PillUiState(
+            mode = PillVisualMode.IDLE,
+            headline = "Hey iQ",
+            detail = if (enabled) "Ask Hey iQ..." else _pillState.value.detail,
+            lastLatencyMs = _pillState.value.lastLatencyMs,
+            isAwakeBarVisible = true,
+            isTypingMode = enabled
+        )
+    }
+
+    fun showTransientNoticeAndCollapse(
+        headline: String,
+        detail: String,
+        collapseDelayMs: Long = AUTO_COLLAPSE_DELAY_MS
+    ) {
         autoCollapseJob?.cancel()
         _pillState.value = PillUiState(
             mode = PillVisualMode.IDLE,
             headline = headline,
             detail = detail,
-            isAwakeBarVisible = true
+            isAwakeBarVisible = true,
+            isTypingMode = false
         )
-        scheduleAutoCollapse()
+        scheduleAutoCollapse(collapseDelayMs)
     }
 
     fun dismissActiveBar() {
@@ -122,7 +143,8 @@ class AgentOrchestrator(
             mode = PillVisualMode.IDLE,
             headline = "Hey iQ",
             detail = "Ready",
-            isAwakeBarVisible = false
+            isAwakeBarVisible = false,
+            isTypingMode = false
         )
     }
 
@@ -134,7 +156,8 @@ class AgentOrchestrator(
             mode = PillVisualMode.EXECUTING,
             headline = "Hey iQ",
             detail = command.take(56).ifBlank { "Working on it..." },
-            isAwakeBarVisible = true
+            isAwakeBarVisible = true,
+            isTypingMode = false
         )
 
         val routed = intentRouter.routeWithMeta(command)
@@ -176,53 +199,64 @@ class AgentOrchestrator(
             }
         }
 
-        // Pause wake recognizer while speaking reply so Hey iQ never hears itself
-        wakeWordEngine.pauseForCommandCapture()
-        try {
+        _pillState.value = PillUiState(
+            mode = PillVisualMode.SPEAKING,
+            headline = pillHeadline,
+            detail = spokenReply,
+            lastLatencyMs = latencyMs,
+            isAwakeBarVisible = true,
+            isTypingMode = false
+        )
+
+        if (routed.shouldAutoCloseOverlay) {
+            // Speak asynchronously without ever calling voiceSpeaker.stop() when the overlay closes,
+            // so short confirmations ("Opening YouTube.") finish naturally without clipping.
+            scope.launch {
+                voiceSpeaker.speakAndAwait(spokenReply)
+            }
+            delay(AUTO_CLOSE_VISUAL_BEAT_MS)
             _pillState.value = PillUiState(
-                mode = PillVisualMode.SPEAKING,
+                mode = PillVisualMode.IDLE,
                 headline = pillHeadline,
                 detail = spokenReply,
                 lastLatencyMs = latencyMs,
-                isAwakeBarVisible = true
+                isAwakeBarVisible = false,
+                isTypingMode = false
             )
-            voiceSpeaker.speakAndAwait(spokenReply)
-        } finally {
-            if (routed.shouldAutoCloseOverlay) {
-                _pillState.value = PillUiState(
-                    mode = PillVisualMode.IDLE,
-                    headline = pillHeadline,
-                    detail = spokenReply,
-                    lastLatencyMs = latencyMs,
-                    isAwakeBarVisible = false
-                )
-            } else {
-                _pillState.value = PillUiState(
-                    mode = PillVisualMode.IDLE,
-                    headline = pillHeadline,
-                    detail = spokenReply,
-                    lastLatencyMs = latencyMs,
-                    isAwakeBarVisible = true
-                )
-                scheduleAutoCollapse()
+        } else {
+            try {
+                voiceSpeaker.speakAndAwait(spokenReply)
+            } finally {
+                if (!_pillState.value.isTypingMode) {
+                    _pillState.value = PillUiState(
+                        mode = PillVisualMode.IDLE,
+                        headline = pillHeadline,
+                        detail = spokenReply,
+                        lastLatencyMs = latencyMs,
+                        isAwakeBarVisible = true,
+                        isTypingMode = false
+                    )
+                    scheduleAutoCollapse()
+                }
             }
-            wakeWordEngine.resumeAfterCommandCapture()
         }
 
         return result
     }
 
-    private fun scheduleAutoCollapse() {
+    private fun scheduleAutoCollapse(delayMs: Long = AUTO_COLLAPSE_DELAY_MS) {
         autoCollapseJob?.cancel()
         autoCollapseJob = scope.launch {
-            delay(AUTO_COLLAPSE_DELAY_MS)
-            if (_pillState.value.mode == PillVisualMode.IDLE) {
+            delay(delayMs)
+            val current = _pillState.value
+            if (current.mode == PillVisualMode.IDLE && !current.isTypingMode) {
                 _pillState.value = PillUiState(
                     mode = PillVisualMode.IDLE,
                     headline = "Hey iQ",
                     detail = "Ready",
-                    lastLatencyMs = _pillState.value.lastLatencyMs,
-                    isAwakeBarVisible = false
+                    lastLatencyMs = current.lastLatencyMs,
+                    isAwakeBarVisible = false,
+                    isTypingMode = false
                 )
             }
         }
@@ -285,6 +319,7 @@ class AgentOrchestrator(
     }
 
     companion object {
-        private const val AUTO_COLLAPSE_DELAY_MS = 2_500L
+        private const val AUTO_COLLAPSE_DELAY_MS = 2_800L
+        private const val AUTO_CLOSE_VISUAL_BEAT_MS = 650L
     }
 }

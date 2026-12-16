@@ -1,16 +1,20 @@
 package com.heyiq.hardware
 
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
 import com.heyiq.accessibility.HeyIqAccessibilityService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -230,24 +234,170 @@ class SystemControlExecutor(
         }
     }
 
+    suspend fun openApp(requestedName: String): HardwareExecutionOutcome {
+        val raw = requestedName.trim()
+        val normalizedQuery = normalizeAppToken(raw)
+        if (normalizedQuery.isEmpty()) {
+            return HardwareExecutionOutcome(
+                success = false,
+                tier = ExecutionTier.STANDARD_API,
+                message = "Tell me which app to open."
+            )
+        }
+
+        val resolvedQuery = APP_ALIASES[normalizedQuery] ?: normalizedQuery
+        val compactQuery = resolvedQuery.replace(" ", "")
+        val pm = context.packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+
+        val candidates = runCatching {
+            pm.queryIntentActivities(launcherIntent, 0)
+                .mapNotNull { info ->
+                    val activityInfo = info.activityInfo ?: return@mapNotNull null
+                    val pkg = activityInfo.packageName ?: return@mapNotNull null
+                    val act = activityInfo.name ?: return@mapNotNull null
+                    val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                    if (label.isEmpty()) return@mapNotNull null
+                    AppCandidate(
+                        packageName = pkg,
+                        activityName = act,
+                        label = label,
+                        normalizedLabel = normalizeAppToken(label)
+                    )
+                }
+        }.getOrDefault(emptyList())
+
+        val bestMatch = candidates.firstOrNull { it.normalizedLabel == resolvedQuery }
+            ?: candidates.firstOrNull { it.normalizedLabel.replace(" ", "") == compactQuery }
+            ?: candidates.firstOrNull { it.normalizedLabel.startsWith(resolvedQuery) }
+            ?: candidates.firstOrNull { it.normalizedLabel.replace(" ", "").startsWith(compactQuery) }
+            ?: candidates.firstOrNull {
+                it.normalizedLabel.contains(resolvedQuery) ||
+                    it.normalizedLabel.replace(" ", "").contains(compactQuery) ||
+                    resolvedQuery.contains(it.normalizedLabel)
+            }
+            ?: candidates.firstOrNull {
+                normalizeAppToken(it.packageName.substringAfterLast('.')).contains(compactQuery)
+            }
+
+        Log.d(
+            "HeyIQ_Voice",
+            "openApp('$raw' -> '$resolvedQuery'): candidates=${candidates.size}, match=${bestMatch?.packageName}/${bestMatch?.activityName}"
+        )
+
+        if (bestMatch != null) {
+            val componentIntent = Intent.makeMainActivity(
+                ComponentName(bestMatch.packageName, bestMatch.activityName)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+
+            val launchedMain = runCatching {
+                withContext(Dispatchers.Main) {
+                    context.startActivity(componentIntent)
+                }
+                true
+            }.getOrElse { err ->
+                Log.w("HeyIQ_Voice", "makeMainActivity failed for ${bestMatch.packageName}, trying getLaunchIntentForPackage", err)
+                false
+            }
+
+            if (launchedMain) {
+                return HardwareExecutionOutcome(
+                    success = true,
+                    tier = ExecutionTier.STANDARD_API,
+                    message = "Opening ${bestMatch.label}."
+                )
+            }
+
+            val fallbackIntent = pm.getLaunchIntentForPackage(bestMatch.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            if (fallbackIntent != null) {
+                val launchedFallback = runCatching {
+                    withContext(Dispatchers.Main) {
+                        context.startActivity(fallbackIntent)
+                    }
+                    true
+                }.getOrDefault(false)
+                if (launchedFallback) {
+                    return HardwareExecutionOutcome(
+                        success = true,
+                        tier = ExecutionTier.STANDARD_API,
+                        message = "Opening ${bestMatch.label}."
+                    )
+                }
+            }
+        }
+
+        val hintedPackages = KNOWN_PACKAGE_CANDIDATES[resolvedQuery]
+            ?: KNOWN_PACKAGE_CANDIDATES[compactQuery]
+            ?: emptyList()
+
+        for (pkg in hintedPackages) {
+            val hintIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            } ?: continue
+
+            val launched = runCatching {
+                withContext(Dispatchers.Main) {
+                    context.startActivity(hintIntent)
+                }
+                true
+            }.getOrDefault(false)
+
+            if (launched) {
+                val friendlyName = resolvedQuery.replaceFirstChar { it.uppercaseChar() }
+                return HardwareExecutionOutcome(
+                    success = true,
+                    tier = ExecutionTier.STANDARD_API,
+                    message = "Opening $friendlyName."
+                )
+            }
+        }
+
+        if (resolvedQuery == "youtube" || compactQuery == "youtube") {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val openedWeb = runCatching {
+                withContext(Dispatchers.Main) {
+                    context.startActivity(webIntent)
+                }
+                true
+            }.getOrDefault(false)
+
+            if (openedWeb) {
+                return HardwareExecutionOutcome(
+                    success = true,
+                    tier = ExecutionTier.STANDARD_API,
+                    message = "Opening YouTube."
+                )
+            }
+        }
+
+        return HardwareExecutionOutcome(
+            success = false,
+            tier = ExecutionTier.STANDARD_API,
+            message = "Couldn't find $raw installed."
+        )
+    }
+
     fun launchAppByPackage(
         packageName: String,
         displayLabel: String? = null,
         activityName: String? = null
     ): HardwareExecutionOutcome {
         val pm = context.packageManager
-        val launchIntent = pm.getLaunchIntentForPackage(packageName)
-            ?: activityName?.let { cls ->
-                Intent(Intent.ACTION_MAIN).apply {
-                    addCategory(Intent.CATEGORY_LAUNCHER)
-                    setClassName(packageName, cls)
-                }
-            }
-            ?: return HardwareExecutionOutcome(
-                success = false,
-                tier = ExecutionTier.STANDARD_API,
-                message = "That app isn't installed."
-            )
+        val launchIntent = if (!activityName.isNullOrBlank()) {
+            Intent.makeMainActivity(ComponentName(packageName, activityName))
+        } else {
+            pm.getLaunchIntentForPackage(packageName)
+        } ?: return HardwareExecutionOutcome(
+            success = false,
+            tier = ExecutionTier.STANDARD_API,
+            message = "Couldn't find ${displayLabel ?: "that app"} installed."
+        )
 
         launchIntent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
@@ -287,16 +437,16 @@ class SystemControlExecutor(
         val pm = context.packageManager
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
-        @Suppress("DEPRECATION")
-        val candidates = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+        val candidates = pm.queryIntentActivities(launcherIntent, 0)
             .mapNotNull { info ->
                 val activityInfo = info.activityInfo ?: return@mapNotNull null
                 val pkg = activityInfo.packageName ?: return@mapNotNull null
+                val act = activityInfo.name ?: return@mapNotNull null
                 val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
                 if (label.isEmpty()) return@mapNotNull null
                 AppCandidate(
                     packageName = pkg,
-                    activityName = activityInfo.name,
+                    activityName = act,
                     label = label,
                     normalizedLabel = normalizeAppToken(label)
                 )
@@ -312,25 +462,24 @@ class SystemControlExecutor(
                 normalizeAppToken(it.packageName.substringAfterLast('.')).contains(compactQuery)
             }
 
-        Log.d(
-            "HeyIQ_Voice",
-            "launchAppByQuery('$rawQuery' -> '$resolvedQuery'): candidates=${candidates.size}, match=${bestMatch?.packageName}"
-        )
-
         if (bestMatch != null) {
             return launchAppByPackage(bestMatch.packageName, bestMatch.label, bestMatch.activityName)
         }
 
-        val hintedPackage = KNOWN_PACKAGE_HINTS[resolvedQuery] ?: KNOWN_PACKAGE_HINTS[compactQuery]
-        if (hintedPackage != null && pm.getLaunchIntentForPackage(hintedPackage) != null) {
-            val friendlyName = resolvedQuery.replaceFirstChar { it.uppercaseChar() }
-            return launchAppByPackage(hintedPackage, friendlyName)
+        val hintedPackages = KNOWN_PACKAGE_CANDIDATES[resolvedQuery]
+            ?: KNOWN_PACKAGE_CANDIDATES[compactQuery]
+            ?: emptyList()
+        for (pkg in hintedPackages) {
+            if (pm.getLaunchIntentForPackage(pkg) != null) {
+                val friendlyName = resolvedQuery.replaceFirstChar { it.uppercaseChar() }
+                return launchAppByPackage(pkg, friendlyName)
+            }
         }
 
         return HardwareExecutionOutcome(
             success = false,
             tier = ExecutionTier.STANDARD_API,
-            message = "I couldn't find $rawQuery on your phone."
+            message = "Couldn't find $rawQuery installed."
         )
     }
 
@@ -376,8 +525,7 @@ class SystemControlExecutor(
             val pm = context.packageManager
             val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
-            @Suppress("DEPRECATION")
-            val labels = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            val labels = pm.queryIntentActivities(launcherIntent, 0)
                 .mapNotNull { info ->
                     info.loadLabel(pm)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                 }
@@ -419,7 +567,7 @@ class SystemControlExecutor(
 
     private data class AppCandidate(
         val packageName: String,
-        val activityName: String?,
+        val activityName: String,
         val label: String,
         val normalizedLabel: String
     )
@@ -440,16 +588,35 @@ class SystemControlExecutor(
             "playstore" to "google play store"
         )
 
-        private val KNOWN_PACKAGE_HINTS = mapOf(
-            "youtube" to "com.google.android.youtube",
-            "youtube music" to "com.google.android.apps.youtube.music",
-            "whatsapp" to "com.whatsapp",
-            "instagram" to "com.instagram.android",
-            "chrome" to "com.android.chrome",
-            "spotify" to "com.spotify.music",
-            "gmail" to "com.google.android.gm",
-            "maps" to "com.google.android.apps.maps",
-            "google play store" to "com.android.vending"
+        private val KNOWN_PACKAGE_CANDIDATES = mapOf(
+            "youtube" to listOf("com.google.android.youtube"),
+            "youtube music" to listOf("com.google.android.apps.youtube.music"),
+            "chrome" to listOf("com.android.chrome"),
+            "calculator" to listOf(
+                "com.sec.android.app.popupcalculator",
+                "com.google.android.calculator",
+                "com.android.calculator2",
+                "com.vivo.calculator"
+            ),
+            "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+            "instagram" to listOf("com.instagram.android"),
+            "settings" to listOf("com.android.settings"),
+            "spotify" to listOf("com.spotify.music"),
+            "gmail" to listOf("com.google.android.gm"),
+            "maps" to listOf("com.google.android.apps.maps"),
+            "google play store" to listOf("com.android.vending"),
+            "camera" to listOf(
+                "com.sec.android.app.camera",
+                "com.android.camera",
+                "com.vivo.camera",
+                "com.iqoo.camera"
+            ),
+            "clock" to listOf(
+                "com.sec.android.app.clockpackage",
+                "com.google.android.deskclock",
+                "com.android.deskclock",
+                "com.vivo.alarmclock"
+            )
         )
 
         private val PRIORITY_APP_KEYWORDS = listOf(

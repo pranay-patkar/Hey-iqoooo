@@ -56,14 +56,22 @@ class LocalToolAgent(
             )
         }
 
-        val cleanedOutput = rawOutput
+        val cleanedRaw = rawOutput
             .replace("<|im_end|>", "")
             .replace("<|endoftext|>", "")
             .trim()
 
-        val jsonText = extractFirstJsonObject(cleanedOutput)
+        // Reconstruct prefilled '{"tool":"' JSON prefix when model returns continuation tokens
+        val prefilledOutput = when {
+            cleanedRaw.startsWith("{") -> cleanedRaw
+            cleanedRaw.startsWith("\"") && !cleanedRaw.startsWith("\":") ->
+                "{\"tool\":\"${cleanedRaw.removePrefix("\"")}"
+            else -> "{\"tool\":\"$cleanedRaw"
+        }
+
+        val jsonText = extractFirstJsonObject(prefilledOutput)
         if (jsonText == null) {
-            val directReply = cleanedOutput.ifBlank { "I'm ready to help." }
+            val directReply = cleanReplyText(cleanedRaw).ifBlank { "I'm ready to help." }
             return ToolExecutionResult(
                 commandResult = CommandResult.LocalExecuted(
                     summary = directReply,
@@ -77,7 +85,7 @@ class LocalToolAgent(
         if (parsed == null) {
             return ToolExecutionResult(
                 commandResult = CommandResult.LocalExecuted(
-                    summary = cleanedOutput.ifBlank { "Done." },
+                    summary = cleanReplyText(cleanedRaw).ifBlank { "Done." },
                     tier = ExecutionTier.STANDARD_API,
                     latencyMs = latencyMs
                 )
@@ -85,13 +93,13 @@ class LocalToolAgent(
         }
 
         val tool = parsed.optString("tool", "reply").trim().lowercase(Locale.US)
-        val llmReply = parsed.optString("reply", "").trim()
+        val llmReply = cleanReplyText(parsed.optString("reply", ""))
         Log.d(LOG_TAG, "Parsed tool='$tool' json=$jsonText")
 
         return executeTool(tool, parsed, llmReply, latencyMs)
     }
 
-    private fun executeTool(
+    private suspend fun executeTool(
         tool: String,
         args: JSONObject,
         llmReply: String,
@@ -100,7 +108,7 @@ class LocalToolAgent(
         return when (tool) {
             "open_app" -> {
                 val appName = args.optString("app", "").trim()
-                val outcome = systemControlExecutor.launchAppByQuery(appName)
+                val outcome = systemControlExecutor.openApp(appName)
                 val replyText = if (outcome.success) {
                     llmReply.ifBlank { outcome.message }
                 } else {
@@ -185,7 +193,7 @@ class LocalToolAgent(
                 val snap = thermalBatteryMonitor.thermalState.value
                 val tempC = snap.temperatureCelsius.toInt()
                 val fallback = if (snap.isAlertTriggered) {
-                    "Your phone is getting warm at $tempC°C with ${snap.batteryLevelPercent}% battery."
+                    "Your phone is warm at $tempC°C with ${snap.batteryLevelPercent}% battery."
                 } else {
                     "Your phone is cool at $tempC°C with ${snap.batteryLevelPercent}% battery."
                 }
@@ -217,7 +225,7 @@ class LocalToolAgent(
     ): CommandResult {
         return when {
             outcome.success -> CommandResult.LocalExecuted(
-                summary = replyText,
+                summary = cleanReplyText(replyText),
                 tier = outcome.tier,
                 latencyMs = latencyMs
             )
@@ -244,30 +252,42 @@ class LocalToolAgent(
         val nowText = SimpleDateFormat("h:mm a, EEEE MMM d", Locale.getDefault()).format(Date())
 
         val systemPrompt = """
-You are Hey iQ, an on-device AI assistant on Android.
-Respond ONLY with ONE valid JSON object (no markdown, no explanation).
+You are Hey iQ, an on-device Android assistant. Reply ONLY with ONE valid JSON object.
 
 Tools:
-- {"tool":"open_app","app":"<exact app name>","reply":"Opening <app>."}
-- {"tool":"set_volume","level":<0-100 or "up"/"down"/"mute">,"reply":"..."}
+- {"tool":"open_app","app":"<app name>","reply":"Opening <app>."}
+- {"tool":"set_volume","level":<0-100|"up"|"down"|"mute">,"reply":"..."}
 - {"tool":"set_alarm","hour":<0-23>,"minute":<0-59>,"reply":"..."}
-- {"tool":"set_dnd","enabled":<true/false>,"reply":"..."}
-- {"tool":"set_flashlight","enabled":<true/false>,"reply":"..."}
+- {"tool":"set_dnd","enabled":<true|false>,"reply":"..."}
+- {"tool":"set_flashlight","enabled":<true|false>,"reply":"..."}
 - {"tool":"open_settings","section":"wifi|bluetooth|display|main","reply":"..."}
 - {"tool":"device_health","reply":"..."}
-- {"tool":"reply","reply":"<short 1-2 sentence conversational answer>"}
+- {"tool":"reply","reply":"<1-2 short spoken sentences>"}
 
-Rules:
-1. Match spoken or split app names to the closest exact name in Installed Apps (e.g. "you tube" -> "YouTube").
-2. Keep "reply" concise (1-2 natural spoken sentences).
-3. Use "reply" for general questions, greetings, time/date, or conversation.
+Examples:
+User: open youtube
+{"tool":"open_app","app":"YouTube","reply":"Opening YouTube."}
+User: set volume 50
+{"tool":"set_volume","level":50,"reply":"Volume set to 50 percent."}
+User: how hot is my phone
+{"tool":"device_health","reply":"Your phone is cool at $tempC°C with ${thermal.batteryLevelPercent}% battery."}
 
 Installed Apps: $appsListText
-Device Health: Battery ${thermal.batteryLevelPercent}% ($chargingLabel), Temperature ${tempC}°C ($thermalStatus)
-Current Time: $nowText
+Device: Battery ${thermal.batteryLevelPercent}% ($chargingLabel), Temp ${tempC}°C ($thermalStatus)
+Time: $nowText
         """.trimIndent()
 
-        return "<|im_start|>system\n$systemPrompt<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n"
+        return "<|im_start|>system\n$systemPrompt<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n{\"tool\":\""
+    }
+
+    private fun cleanReplyText(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace("\\n", " ")
+            .replace("\n", " ")
+            .replace("\r", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     private fun extractFirstJsonObject(text: String): String? {

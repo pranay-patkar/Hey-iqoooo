@@ -154,6 +154,7 @@ class WakeForegroundService :
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
@@ -169,9 +170,17 @@ class WakeForegroundService :
                     WakeOverlayUi(
                         state = pillState,
                         visible = pillState.isAwakeBarVisible,
-                        onCapsuleTap = {
+                        onMicTap = {
                             container.triggerLightHaptic()
                             container.startManualVoiceCapture()
+                        },
+                        onKeyboardTap = {
+                            container.triggerLightHaptic()
+                            container.enterTypingMode()
+                        },
+                        onSubmitText = { typed ->
+                            container.triggerLightHaptic()
+                            container.submitTypedOverlayCommand(typed)
                         },
                         onDismiss = {
                             container.dismissWakeSession()

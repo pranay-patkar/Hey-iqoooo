@@ -40,9 +40,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,14 +67,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.heyiq.agent.PillUiState
@@ -72,12 +87,14 @@ import com.heyiq.agent.PillVisualMode
 import com.heyiq.ui.theme.CrispWhite
 import com.heyiq.ui.theme.IqLogoMark
 import com.heyiq.ui.theme.IqooYellow
+import kotlinx.coroutines.delay
 
 private val AuroraGold = Color(0xFFFFD100)
 private val RichAmber = Color(0xFFFF7A00)
 private val HotWhiteGold = Color(0xFFFFF5C0)
 private val DeepGold = Color(0xFFD98200)
 private val CapsuleMatteDark = Color(0xFF141418)
+private val CapsuleButtonBg = Color(0xFF222228)
 
 private val AURORA_GOLD_COLORS = intArrayOf(
     AuroraGold.toArgb(),
@@ -105,13 +122,16 @@ private val AURORA_GOLD_STOPS = floatArrayOf(
 
 /**
  * Flagship full-screen wake UI with diffused Gaussian-blurred liquid-gold screen edge glow,
- * smooth 550ms ignition entrance, and emerging obsidian-glass bottom assistant capsule.
+ * smooth 550ms ignition entrance, and emerging matte-dark bottom assistant capsule supporting
+ * both single-shot Voice Mode and Keyboard Typing Mode.
  */
 @Composable
 fun WakeOverlayUi(
     state: PillUiState,
     visible: Boolean,
-    onCapsuleTap: () -> Unit,
+    onMicTap: () -> Unit,
+    onKeyboardTap: () -> Unit,
+    onSubmitText: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     // Guarantees the ignition entrance and spring capsule rise play even when mounted with visible=true
@@ -207,7 +227,9 @@ fun WakeOverlayUi(
             EmergingAssistantCapsule(
                 state = state,
                 isAudioActive = isAudioActive,
-                onClick = onCapsuleTap,
+                onMicTap = onMicTap,
+                onKeyboardTap = onKeyboardTap,
+                onSubmitText = onSubmitText,
                 onDismiss = onDismiss
             )
         }
@@ -377,11 +399,25 @@ private fun LiquidGoldEdgeGlow(
 private fun EmergingAssistantCapsule(
     state: PillUiState,
     isAudioActive: Boolean,
-    onClick: () -> Unit,
+    onMicTap: () -> Unit,
+    onKeyboardTap: () -> Unit,
+    onSubmitText: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val capsuleShape = RoundedCornerShape(30.dp)
     var cumulativeDragY by remember { mutableFloatStateOf(0f) }
+    var typedText by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(state.isTypingMode) {
+        if (state.isTypingMode) {
+            typedText = ""
+            delay(60L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     val logoScale by animateFloatAsState(
         targetValue = if (isAudioActive) 1.0f else 0.96f,
@@ -397,9 +433,18 @@ private fun EmergingAssistantCapsule(
         }
     }
 
+    val submitTyped: () -> Unit = {
+        val clean = typedText.trim()
+        if (clean.isNotEmpty()) {
+            keyboardController?.hide()
+            typedText = ""
+            onSubmitText(clean)
+        }
+    }
+
     Box(
         modifier = Modifier
-            .widthIn(min = 280.dp, max = 380.dp)
+            .widthIn(min = 280.dp, max = 396.dp)
             .fillMaxWidth()
             .clip(capsuleShape)
             .background(CapsuleMatteDark)
@@ -417,6 +462,7 @@ private fun EmergingAssistantCapsule(
                     cumulativeDragY += dragAmount
                     if (cumulativeDragY > 48f) {
                         cumulativeDragY = 0f
+                        keyboardController?.hide()
                         onDismiss()
                     }
                 }
@@ -424,17 +470,17 @@ private fun EmergingAssistantCapsule(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = {}
             )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             IqLogoMark(
-                size = 40.dp,
+                size = 38.dp,
                 glowing = false,
                 modifier = Modifier.graphicsLayer {
                     scaleX = logoScale
@@ -444,93 +490,135 @@ private fun EmergingAssistantCapsule(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            AnimatedContent(
-                targetState = primaryLine,
-                transitionSpec = {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(110))
-                },
-                label = "capsuleSingleLineCrossfade",
-                modifier = Modifier.weight(1f)
-            ) { text ->
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = CrispWhite,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (state.isTypingMode) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (typedText.isEmpty()) {
+                        Text(
+                            text = "Ask Hey iQ...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.45f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = typedText,
+                        onValueChange = { typedText = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = CrispWhite,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        cursorBrush = SolidColor(IqooYellow),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitTyped() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                CapsuleActionButton(
+                    background = CapsuleButtonBg,
+                    onClick = {
+                        keyboardController?.hide()
+                        onMicTap()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = "Switch to voice",
+                        tint = CrispWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val canSend = typedText.isNotBlank()
+                CapsuleActionButton(
+                    background = if (canSend) IqooYellow else CapsuleButtonBg,
+                    onClick = { if (canSend) submitTyped() }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Send command",
+                        tint = if (canSend) Color(0xFF0A0A0C) else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                AnimatedContent(
+                    targetState = primaryLine,
+                    transitionSpec = {
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                    },
+                    label = "capsuleSingleLineCrossfade",
+                    modifier = Modifier.weight(1f)
+                ) { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = CrispWhite,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                CapsuleActionButton(
+                    background = CapsuleButtonBg,
+                    onClick = onKeyboardTap
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Keyboard,
+                        contentDescription = "Type command",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val isMicActive = state.mode == PillVisualMode.LISTENING
+                CapsuleActionButton(
+                    background = if (isMicActive) IqooYellow.copy(alpha = 0.20f) else CapsuleButtonBg,
+                    onClick = onMicTap
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = "Listen again",
+                        tint = if (isMicActive) IqooYellow else CrispWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            GoldenAudioWaveform(active = isAudioActive)
         }
     }
 }
 
 @Composable
-private fun GoldenAudioWaveform(active: Boolean) {
-    val transition = rememberInfiniteTransition(label = "wakeWaveform")
-
-    val bar1 by transition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 1.00f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 340, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wfBar1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 0.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wfBar2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.34f,
-        targetValue = 0.96f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wfBar3"
-    )
-    val bar4 by transition.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 0.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 460, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wfBar4"
-    )
-
-    val levels = if (active) {
-        listOf(bar1, bar2, bar3, bar4)
-    } else {
-        listOf(0.28f, 0.44f, 0.36f, 0.24f)
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-        modifier = Modifier.height(24.dp)
+private fun CapsuleActionButton(
+    background: Color,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(background)
+            .clickable(onClick = onClick)
     ) {
-        levels.forEachIndexed { index, level ->
-            val color = if (index % 2 == 0) IqooYellow else HotWhiteGold
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height((22f * level).dp.coerceAtLeast(5.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (active) color else IqooYellow.copy(alpha = 0.55f))
-            )
-        }
+        content()
     }
 }

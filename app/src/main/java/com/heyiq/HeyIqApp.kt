@@ -35,6 +35,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -61,8 +66,7 @@ class AppContainer(private val appContext: Context) {
         systemControlExecutor = systemControlExecutor,
         thermalBatteryMonitor = thermalBatteryMonitor,
         actionLogDao = database.actionLogDao(),
-        voiceSpeaker = offlineVoiceSpeaker,
-        wakeWordEngine = wakeWordEngine
+        voiceSpeaker = offlineVoiceSpeaker
     )
     val visionTextExtractor: VisionTextExtractor = VisionTextExtractor(agentOrchestrator)
 
@@ -89,7 +93,6 @@ class AppContainer(private val appContext: Context) {
                     }
                     is VoiceTranscriptEvent.Error -> {
                         agentOrchestrator.setListening(false)
-                        wakeWordEngine.resumeAfterCommandCapture()
                     }
                 }
             }
@@ -103,33 +106,75 @@ class AppContainer(private val appContext: Context) {
                 }
             }
         }
+
+        // Silently restart Vosk wake-word standby ONLY once the wake overlay is closed AND reply TTS has finished.
+        coordinatorScope.launch {
+            combine(
+                agentOrchestrator.pillState.map { it.isAwakeBarVisible },
+                offlineVoiceSpeaker.isSpeaking
+            ) { overlayVisible, speaking ->
+                !overlayVisible && !speaking
+            }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { readyForWakeStandby ->
+                    if (readyForWakeStandby) {
+                        delay(200L)
+                        val stillClosedAndQuiet =
+                            !agentOrchestrator.pillState.value.isAwakeBarVisible &&
+                                !offlineVoiceSpeaker.isSpeaking.value
+                        if (stillClosedAndQuiet && voiceWakePreferences.isEnabled()) {
+                            wakeWordEngine.resumeAfterCommandCapture()
+                        }
+                    }
+                }
+        }
     }
 
     fun startManualVoiceCapture() {
         activeWakeSessionJob?.cancel()
         activeWakeSessionJob = coordinatorScope.launch {
             offlineVoiceSpeaker.stop()
+            voiceCommandManager.stopListening()
+            wakeWordEngine.cancelCommandCapture()
             wakeWordEngine.pauseForCommandCapture()
-            agentOrchestrator.setListening(true)
+            delay(80L)
+            if (!isActive) return@launch
 
-            if (wakeWordEngine.isModelReady.value && hasMicPermission()) {
-                val captured = wakeWordEngine.listenForCommand(
-                    timeoutMs = COMMAND_WINDOW_MS,
-                    onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
+            if (!hasMicPermission()) {
+                agentOrchestrator.showTransientNoticeAndCollapse(
+                    headline = "Hey iQ",
+                    detail = "Allow microphone access to listen.",
+                    collapseDelayMs = NO_SPEECH_NOTICE_MS
                 )
-                if (!isActive) return@launch
-                if (!captured.isNullOrBlank()) {
-                    agentOrchestrator.handleCommand(captured)
-                } else {
-                    agentOrchestrator.showTransientNoticeAndCollapse(
-                        headline = "Hey iQ",
-                        detail = "Didn't catch anything. Say \"Hey iQ\" anytime."
-                    )
-                    wakeWordEngine.resumeAfterCommandCapture()
-                }
-            } else {
-                voiceCommandManager.startListening()
+                return@launch
             }
+
+            captureCommandHybrid()
+        }
+    }
+
+    fun enterTypingMode() {
+        activeWakeSessionJob?.cancel()
+        offlineVoiceSpeaker.stop()
+        voiceCommandManager.stopListening()
+        wakeWordEngine.cancelCommandCapture()
+        agentOrchestrator.setTypingMode(true)
+        coordinatorScope.launch {
+            wakeWordEngine.pauseForCommandCapture()
+        }
+    }
+
+    fun submitTypedOverlayCommand(rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return
+        activeWakeSessionJob?.cancel()
+        activeWakeSessionJob = coordinatorScope.launch {
+            offlineVoiceSpeaker.stop()
+            voiceCommandManager.stopListening()
+            wakeWordEngine.cancelCommandCapture()
+            wakeWordEngine.pauseForCommandCapture()
+            agentOrchestrator.handleCommand(trimmed)
         }
     }
 
@@ -138,7 +183,12 @@ class AppContainer(private val appContext: Context) {
         wakeWordEngine.cancelCommandCapture()
         voiceCommandManager.stopListening()
         agentOrchestrator.setListening(false)
-        wakeWordEngine.resumeAfterCommandCapture()
+        if (!agentOrchestrator.pillState.value.isAwakeBarVisible &&
+            !offlineVoiceSpeaker.isSpeaking.value &&
+            voiceWakePreferences.isEnabled()
+        ) {
+            wakeWordEngine.resumeAfterCommandCapture()
+        }
     }
 
     fun dismissWakeSession() {
@@ -149,7 +199,9 @@ class AppContainer(private val appContext: Context) {
         wakeWordEngine.cancelCommandCapture()
         agentOrchestrator.dismissActiveBar()
         releaseScreenWakeLock()
-        wakeWordEngine.resumeAfterCommandCapture()
+        if (voiceWakePreferences.isEnabled()) {
+            wakeWordEngine.resumeAfterCommandCapture()
+        }
     }
 
     fun triggerLightHaptic() {
@@ -181,6 +233,12 @@ class AppContainer(private val appContext: Context) {
         triggerLightHaptic()
         wakeDisplayAndShowLockscreenIfNeeded()
         offlineVoiceSpeaker.stop()
+        voiceCommandManager.stopListening()
+        wakeWordEngine.cancelCommandCapture()
+
+        // 1. Stop Vosk wake-word SpeechService cleanly BEFORE speaking greeting
+        wakeWordEngine.pauseForCommandCapture()
+        if (!kotlin.coroutines.coroutineContext.isActive) return
 
         val inlineCmd = wakeEvent.inlineCommand
         if (!inlineCmd.isNullOrBlank()) {
@@ -188,39 +246,86 @@ class AppContainer(private val appContext: Context) {
             return
         }
 
-        // 1. Stop Vosk wake-word SpeechService cleanly BEFORE speaking greeting
-        wakeWordEngine.pauseForCommandCapture()
-        if (!kotlin.coroutines.coroutineContext.isActive) return
-
         // 2. Display & speak varied random offline greeting (with 2.5s safety timer)
         val greeting = offlineVoiceSpeaker.nextWakeGreeting()
         agentOrchestrator.setGreeting(greeting)
-        offlineVoiceSpeaker.speakAndAwait(greeting)
+        offlineVoiceSpeaker.speakAndAwait(greeting, OfflineVoiceSpeaker.GREETING_WAIT_MS)
         if (!kotlin.coroutines.coroutineContext.isActive) return
 
-        // 3. Immediately switch to open-vocabulary offline command listening
+        // 3. Anti-echo pause so the mic never captures speaker tail ("for you")
+        delay(POST_GREETING_ECHO_DELAY_MS)
+        if (!kotlin.coroutines.coroutineContext.isActive) return
+
+        if (!hasMicPermission()) {
+            agentOrchestrator.showTransientNoticeAndCollapse(
+                headline = "Hey iQ",
+                detail = "Allow microphone access to listen.",
+                collapseDelayMs = NO_SPEECH_NOTICE_MS
+            )
+            return
+        }
+
+        // 4. Launch single-shot Android SpeechRecognizer (Vosk fallback only if engine unavailable)
+        captureCommandHybrid()
+    }
+
+    private suspend fun captureCommandHybrid() {
         agentOrchestrator.setListening(true)
-        if (wakeWordEngine.isModelReady.value && hasMicPermission()) {
-            val command = wakeWordEngine.listenForCommand(
+
+        if (voiceCommandManager.isAvailable()) {
+            when (
+                val capture = voiceCommandManager.captureSingleUtterance(
+                    timeoutMs = COMMAND_WINDOW_MS,
+                    languageTag = "en-IN",
+                    onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
+                )
+            ) {
+                is com.heyiq.voice.SingleCaptureResult.Success -> {
+                    if (!kotlin.coroutines.coroutineContext.isActive) return
+                    agentOrchestrator.handleCommand(capture.transcript)
+                }
+
+                com.heyiq.voice.SingleCaptureResult.NoSpeech -> {
+                    if (!kotlin.coroutines.coroutineContext.isActive) return
+                    agentOrchestrator.showTransientNoticeAndCollapse(
+                        headline = "Hey iQ",
+                        detail = "Didn't catch that. Tap Mic or Keyboard.",
+                        collapseDelayMs = NO_SPEECH_NOTICE_MS
+                    )
+                }
+
+                is com.heyiq.voice.SingleCaptureResult.UnavailableOrError -> {
+                    if (!kotlin.coroutines.coroutineContext.isActive) return
+                    Log.w("HeyIQ_Voice", "SpeechRecognizer unavailable (${capture.code}: ${capture.message}); checking Vosk fallback")
+                    fallbackToVoskCommandOrPrompt()
+                }
+            }
+        } else {
+            fallbackToVoskCommandOrPrompt()
+        }
+    }
+
+    private suspend fun fallbackToVoskCommandOrPrompt() {
+        if (wakeWordEngine.isModelReady.value) {
+            val captured = wakeWordEngine.listenForCommand(
                 timeoutMs = COMMAND_WINDOW_MS,
                 onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
             )
             if (!kotlin.coroutines.coroutineContext.isActive) return
-            if (!command.isNullOrBlank()) {
-                agentOrchestrator.handleCommand(command)
+            if (!captured.isNullOrBlank()) {
+                agentOrchestrator.handleCommand(captured)
             } else {
                 agentOrchestrator.showTransientNoticeAndCollapse(
                     headline = "Hey iQ",
-                    detail = "Ready whenever you need me."
+                    detail = "Didn't catch that. Tap Mic or Keyboard.",
+                    collapseDelayMs = NO_SPEECH_NOTICE_MS
                 )
-                wakeWordEngine.resumeAfterCommandCapture()
             }
-        } else if (hasMicPermission()) {
-            voiceCommandManager.startListening()
         } else {
             agentOrchestrator.showTransientNoticeAndCollapse(
                 headline = "Hey iQ",
-                detail = "Allow microphone access to listen."
+                detail = "Speech unavailable. Tap Keyboard to type.",
+                collapseDelayMs = NO_SPEECH_NOTICE_MS
             )
         }
     }
@@ -265,7 +370,9 @@ class AppContainer(private val appContext: Context) {
 
     companion object {
         private const val SCREEN_WAKE_TIMEOUT_MS = 12_000L
-        private const val COMMAND_WINDOW_MS = 7_000L
+        private const val COMMAND_WINDOW_MS = 8_500L
+        private const val POST_GREETING_ECHO_DELAY_MS = 350L
+        private const val NO_SPEECH_NOTICE_MS = 4_000L
     }
 }
 

@@ -88,9 +88,17 @@ class MainActivity : ComponentActivity() {
                         WakeOverlayUi(
                             state = pillState,
                             visible = pillState.isAwakeBarVisible,
-                            onCapsuleTap = {
+                            onMicTap = {
                                 container.triggerLightHaptic()
                                 container.startManualVoiceCapture()
+                            },
+                            onKeyboardTap = {
+                                container.triggerLightHaptic()
+                                container.enterTypingMode()
+                            },
+                            onSubmitText = { typed ->
+                                container.triggerLightHaptic()
+                                container.submitTypedOverlayCommand(typed)
                             },
                             onDismiss = {
                                 container.dismissWakeSession()

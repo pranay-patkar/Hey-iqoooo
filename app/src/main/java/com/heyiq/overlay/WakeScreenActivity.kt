@@ -36,6 +36,7 @@ class WakeScreenActivity : ComponentActivity() {
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -64,9 +65,17 @@ class WakeScreenActivity : ComponentActivity() {
                 WakeOverlayUi(
                     state = pillState,
                     visible = pillState.isAwakeBarVisible,
-                    onCapsuleTap = {
+                    onMicTap = {
                         container.triggerLightHaptic()
                         container.startManualVoiceCapture()
+                    },
+                    onKeyboardTap = {
+                        container.triggerLightHaptic()
+                        container.enterTypingMode()
+                    },
+                    onSubmitText = { typed ->
+                        container.triggerLightHaptic()
+                        container.submitTypedOverlayCommand(typed)
                     },
                     onDismiss = {
                         container.dismissWakeSession()
