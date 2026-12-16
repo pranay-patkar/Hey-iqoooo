@@ -137,9 +137,9 @@ class AgentOrchestrator(
             isAwakeBarVisible = true
         )
 
-        val uiTreeJson = HeyIqAccessibilityService.instance?.dumpActiveWindowTreeJson() ?: "[]"
-        val result = intentRouter.route(command, uiTreeJson)
-        Log.d("HeyIQ_Voice", "Executed command '$command' -> $result")
+        val routed = intentRouter.routeWithMeta(command)
+        val result = routed.commandResult
+        Log.d("HeyIQ_Voice", "Executed command '$command' -> $result (autoClose=${routed.shouldAutoCloseOverlay})")
 
         val spokenReply: String
         val pillHeadline: String
@@ -147,7 +147,7 @@ class AgentOrchestrator(
 
         when (result) {
             is CommandResult.LocalExecuted -> {
-                logAction(command, "LOCAL_${result.tier.name}", result.summary, result.latencyMs, true)
+                logAction(command, "LOCAL_LLM_${result.tier.name}", result.summary, result.latencyMs, true)
                 spokenReply = result.summary
                 pillHeadline = "Hey iQ"
                 latencyMs = result.latencyMs
@@ -155,7 +155,7 @@ class AgentOrchestrator(
 
             is CommandResult.CloudPlanned -> {
                 executePlannedActions(result.actions)
-                logAction(command, "CLOUD_PLANNER", result.summary, result.latencyMs, true)
+                logAction(command, "PLANNED", result.summary, result.latencyMs, true)
                 spokenReply = result.summary
                 pillHeadline = "Hey iQ"
                 latencyMs = result.latencyMs
@@ -188,14 +188,24 @@ class AgentOrchestrator(
             )
             voiceSpeaker.speakAndAwait(spokenReply)
         } finally {
-            _pillState.value = PillUiState(
-                mode = PillVisualMode.IDLE,
-                headline = pillHeadline,
-                detail = spokenReply,
-                lastLatencyMs = latencyMs,
-                isAwakeBarVisible = true
-            )
-            scheduleAutoCollapse()
+            if (routed.shouldAutoCloseOverlay) {
+                _pillState.value = PillUiState(
+                    mode = PillVisualMode.IDLE,
+                    headline = pillHeadline,
+                    detail = spokenReply,
+                    lastLatencyMs = latencyMs,
+                    isAwakeBarVisible = false
+                )
+            } else {
+                _pillState.value = PillUiState(
+                    mode = PillVisualMode.IDLE,
+                    headline = pillHeadline,
+                    detail = spokenReply,
+                    lastLatencyMs = latencyMs,
+                    isAwakeBarVisible = true
+                )
+                scheduleAutoCollapse()
+            }
             wakeWordEngine.resumeAfterCommandCapture()
         }
 

@@ -4,6 +4,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.provider.AlarmClock
 import android.provider.Settings
@@ -332,6 +334,65 @@ class SystemControlExecutor(
         )
     }
 
+    fun setFlashlight(enabled: Boolean): HardwareExecutionOutcome {
+        return runCatching {
+            val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val torchCameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                val chars = cameraManager.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+
+            if (torchCameraId == null) {
+                return HardwareExecutionOutcome(
+                    success = false,
+                    tier = ExecutionTier.STANDARD_API,
+                    message = "No flashlight available on this device."
+                )
+            }
+
+            cameraManager.setTorchMode(torchCameraId, enabled)
+            HardwareExecutionOutcome(
+                success = true,
+                tier = ExecutionTier.STANDARD_API,
+                message = if (enabled) "Flashlight turned on." else "Flashlight turned off."
+            )
+        }.getOrElse { err ->
+            Log.e("HeyIQ_Voice", "Flashlight toggle failed", err)
+            HardwareExecutionOutcome(
+                success = false,
+                tier = ExecutionTier.STANDARD_API,
+                message = "Couldn't toggle the flashlight."
+            )
+        }
+    }
+
+    fun getInstalledAppNames(limit: Int = 34): List<String> {
+        return runCatching {
+            val pm = context.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+
+            @Suppress("DEPRECATION")
+            val labels = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+                .mapNotNull { info ->
+                    info.loadLabel(pm)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                .distinct()
+
+            val priority = labels.filter { label ->
+                val lower = label.lowercase(Locale.US)
+                PRIORITY_APP_KEYWORDS.any { key -> lower.contains(key) }
+            }.sorted()
+
+            val remaining = labels.filterNot { it in priority }.sorted()
+            (priority + remaining).take(limit)
+        }.getOrDefault(emptyList())
+    }
+
     fun toggleMonsterPerformanceHook(enable: Boolean): HardwareExecutionOutcome {
         // TODO: Integrate iQOO OriginOS / Game Space OEM performance hook once partner SDK is available
         if (shizukuBridge.isAuthorized()) {
@@ -389,6 +450,12 @@ class SystemControlExecutor(
             "gmail" to "com.google.android.gm",
             "maps" to "com.google.android.apps.maps",
             "google play store" to "com.android.vending"
+        )
+
+        private val PRIORITY_APP_KEYWORDS = listOf(
+            "youtube", "chrome", "settings", "camera", "clock", "calculator",
+            "whatsapp", "instagram", "spotify", "gmail", "maps", "play store",
+            "gallery", "photos", "messages", "phone", "calendar", "files"
         )
     }
 }

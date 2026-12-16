@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -72,6 +74,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.heyiq.agent.PillVisualMode
+import com.heyiq.ai.ModelState
 import com.heyiq.camera.CameraIntelligenceActivity
 import com.heyiq.hardware.ThermalSnapshot
 import com.heyiq.storage.ActionLogEntity
@@ -116,6 +119,7 @@ fun DashboardScreen(
     val isVoiceWakePreferred by viewModel.isVoiceWakePreferred.collectAsStateWithLifecycle()
     val isVoiceWakeActive by viewModel.isVoiceWakeActive.collectAsStateWithLifecycle()
     val wakeStatusText by viewModel.wakeStatusText.collectAsStateWithLifecycle()
+    val modelState by viewModel.modelState.collectAsStateWithLifecycle()
     val isRecognizerListening by viewModel.isListening.collectAsStateWithLifecycle()
     val isListening = isRecognizerListening || pillState.mode == PillVisualMode.LISTENING
     val consoleInput by viewModel.consoleInput.collectAsStateWithLifecycle()
@@ -223,8 +227,19 @@ fun DashboardScreen(
                                         .clip(CircleShape)
                                         .background(if (activeListening) IqooYellow else NominalGreen)
                                 )
+                                val headerSubtitle = when (val m = modelState) {
+                                    is ModelState.Ready -> if (activeListening) {
+                                        "Listening · ${m.modelName}"
+                                    } else {
+                                        "Ready · ${m.modelName}"
+                                    }
+                                    is ModelState.Downloading -> "Downloading AI (${(m.progress * 100).toInt()}%)"
+                                    is ModelState.Loading -> "Loading local AI..."
+                                    is ModelState.Error -> "Local AI needs attention"
+                                    ModelState.NotDownloaded -> "Local AI · Not downloaded"
+                                }
                                 Text(
-                                    text = viewModel.aiStatusLabel,
+                                    text = headerSubtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedGray
                                 )
@@ -334,6 +349,16 @@ fun DashboardScreen(
                             viewModel.toggleVoiceWake(context)
                         }
                     }
+                )
+            }
+
+            // Sleek On-Device Qwen 2.5 0.5B Model Downloader & Status Card
+            item {
+                OnDeviceAiModelCard(
+                    modelState = modelState,
+                    onDownloadClick = { viewModel.downloadLocalModel() },
+                    onCancelClick = { viewModel.cancelLocalModelDownload() },
+                    onReloadClick = { viewModel.reloadLocalModel() }
                 )
             }
 
@@ -524,6 +549,200 @@ private fun VoiceWakeMasterCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnDeviceAiModelCard(
+    modelState: ModelState,
+    onDownloadClick: () -> Unit,
+    onCancelClick: () -> Unit,
+    onReloadClick: () -> Unit
+) {
+    val isReady = modelState is ModelState.Ready
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = DarkCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isReady) NominalGreen.copy(alpha = 0.35f) else HairlineBorder
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "On-Device AI Model",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CrispWhite
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Qwen 2.5 0.5B · Offline",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedGray
+                    )
+                }
+
+                if (modelState !is ModelState.Downloading) {
+                    IconButton(
+                        onClick = onReloadClick,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(ElevatedDarkCard)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reload local model",
+                            tint = MutedGray,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            when (modelState) {
+                ModelState.NotDownloaded -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Not installed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedGray
+                        )
+                        Button(
+                            onClick = onDownloadClick,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = IqooYellow,
+                                contentColor = CarbonBlack
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Download (~547 MB)",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
+
+                is ModelState.Downloading -> {
+                    val pct = (modelState.progress * 100f).toInt().coerceIn(0, 100)
+                    LinearProgressIndicator(
+                        progress = { modelState.progress.coerceIn(0f, 1f) },
+                        color = IqooYellow,
+                        trackColor = ElevatedDarkCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Downloading ${modelState.mbDownloaded} / ${modelState.totalMb} MB ($pct%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrispWhite.copy(alpha = 0.88f)
+                        )
+                        TextButton(onClick = onCancelClick) {
+                            Text("Cancel", color = MutedGray)
+                        }
+                    }
+                }
+
+                ModelState.Loading -> {
+                    LinearProgressIndicator(
+                        color = IqooYellow,
+                        trackColor = ElevatedDarkCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Loading model into memory...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = IqooYellow
+                    )
+                }
+
+                is ModelState.Ready -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(NominalGreen)
+                        )
+                        Text(
+                            text = "Ready on device",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NominalGreen
+                        )
+                    }
+                }
+
+                is ModelState.Error -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = modelState.msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarmAmber,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Button(
+                            onClick = onDownloadClick,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = IqooYellow,
+                                contentColor = CarbonBlack
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
     }

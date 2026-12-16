@@ -15,14 +15,14 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.heyiq.agent.AgentOrchestrator
-import com.heyiq.agent.CloudPlannerClient
+import com.heyiq.ai.LocalToolAgent
+import com.heyiq.ai.OnDeviceLlmEngine
 import com.heyiq.camera.VisionTextExtractor
 import com.heyiq.hardware.ShizukuBridge
 import com.heyiq.hardware.SystemControlExecutor
 import com.heyiq.hardware.ThermalBatteryMonitor
 import com.heyiq.overlay.WakeScreenActivity
 import com.heyiq.router.IntentRouter
-import com.heyiq.router.LocalAiEngine
 import com.heyiq.storage.HeyIqDatabase
 import com.heyiq.voice.OfflineVoiceSpeaker
 import com.heyiq.voice.VoiceCommandManager
@@ -43,15 +43,14 @@ class AppContainer(private val appContext: Context) {
     val shizukuBridge: ShizukuBridge = ShizukuBridge()
     val systemControlExecutor: SystemControlExecutor = SystemControlExecutor(appContext, shizukuBridge)
     val thermalBatteryMonitor: ThermalBatteryMonitor = ThermalBatteryMonitor(appContext)
-    val cloudPlannerClient: CloudPlannerClient = CloudPlannerClient()
-    val localAiEngine: LocalAiEngine = LocalAiEngine(
-        context = appContext,
+    val onDeviceLlmEngine: OnDeviceLlmEngine = OnDeviceLlmEngine(appContext)
+    val localToolAgent: LocalToolAgent = LocalToolAgent(
+        llmEngine = onDeviceLlmEngine,
         systemControlExecutor = systemControlExecutor,
         thermalBatteryMonitor = thermalBatteryMonitor
     )
     val intentRouter: IntentRouter = IntentRouter(
-        localAiEngine = localAiEngine,
-        cloudPlannerClient = cloudPlannerClient
+        localToolAgent = localToolAgent
     )
     val voiceWakePreferences: VoiceWakePreferences = VoiceWakePreferences(appContext)
     val offlineVoiceSpeaker: OfflineVoiceSpeaker = OfflineVoiceSpeaker(appContext)
@@ -175,6 +174,7 @@ class AppContainer(private val appContext: Context) {
         wakeWordEngine.stop()
         voiceCommandManager.release()
         offlineVoiceSpeaker.release()
+        onDeviceLlmEngine.close()
     }
 
     private suspend fun handleWakeWordTriggered(wakeEvent: WakeDetectionEvent) {

@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.heyiq.AppContainer
 import com.heyiq.agent.PillUiState
+import com.heyiq.ai.ModelState
 import com.heyiq.hardware.ThermalSnapshot
 import com.heyiq.storage.ActionLogEntity
 import com.heyiq.ui.permissions.PermissionHelper
@@ -32,7 +33,7 @@ class DashboardViewModel(
     val isVoiceWakePreferred: StateFlow<Boolean> = container.voiceWakePreferences.isVoiceWakeEnabled
     val isVoiceWakeActive: StateFlow<Boolean> = container.wakeWordEngine.isActive
     val wakeStatusText: StateFlow<String> = container.wakeWordEngine.statusText
-    val aiStatusLabel: String = container.localAiEngine.slmAdapter.statusLabel
+    val modelState: StateFlow<ModelState> = container.onDeviceLlmEngine.modelState
 
     val actionLogs: StateFlow<List<ActionLogEntity>> =
         container.database.actionLogDao()
@@ -73,6 +74,7 @@ class DashboardViewModel(
     fun ensureAlwaysOnActive(context: Context) {
         val status = PermissionHelper.checkAll(context)
         _permissions.value = status
+        container.onDeviceLlmEngine.refreshStatusAndWarmUpIfPresent()
 
         if (!container.voiceWakePreferences.isEnabled()) return
 
@@ -147,6 +149,18 @@ class DashboardViewModel(
         viewModelScope.launch {
             container.database.actionLogDao().clearAll()
         }
+    }
+
+    fun downloadLocalModel() {
+        container.onDeviceLlmEngine.startDownload()
+    }
+
+    fun cancelLocalModelDownload() {
+        container.onDeviceLlmEngine.cancelDownload()
+    }
+
+    fun reloadLocalModel() {
+        container.onDeviceLlmEngine.reloadFromDiskAsync()
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

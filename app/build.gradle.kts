@@ -106,4 +106,7 @@ dependencies {
     // Silent offline wake-word & speech recognition
     implementation("com.alphacephei:vosk-android:0.3.47")
     implementation("net.java.dev.jna:jna:5.13.0@aar")
+
+    // Real on-device quantized LLM inference (Qwen 2.5 0.5B Instruct)
+    implementation("com.google.mediapipe:tasks-genai:0.10.29")
 }
