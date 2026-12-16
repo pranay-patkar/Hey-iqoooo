@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,8 +68,9 @@ class OfflineVoiceSpeaker(context: Context) {
         speakMutex.withLock {
             val utteranceId = UUID.randomUUID().toString()
             _isSpeaking.value = true
+            val startedAt = System.currentTimeMillis()
             try {
-                withTimeoutOrNull(MAX_UTTERANCE_WAIT_MS) {
+                val completed = withTimeoutOrNull(MAX_UTTERANCE_WAIT_MS) {
                     suspendCancellableCoroutine<Unit> { continuation ->
                         val finish: () -> Unit = {
                             if (continuation.isActive) {
@@ -88,9 +90,17 @@ class OfflineVoiceSpeaker(context: Context) {
                         }
                         val result = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
                         if (result == TextToSpeech.ERROR) {
+                            Log.w(LOG_TAG, "TTS speak() returned ERROR for '$clean'")
                             pendingUtterances.remove(utteranceId)?.invoke()
                         }
                     }
+                    true
+                }
+                if (completed == null) {
+                    Log.w(LOG_TAG, "TTS safety fallback timer (${MAX_UTTERANCE_WAIT_MS}ms) fired — moving to command listen")
+                    runCatching { engine.stop() }
+                } else {
+                    Log.d(LOG_TAG, "TTS done in ${System.currentTimeMillis() - startedAt}ms: '$clean'")
                 }
             } finally {
                 pendingUtterances.remove(utteranceId)
@@ -184,7 +194,8 @@ class OfflineVoiceSpeaker(context: Context) {
     }
 
     companion object {
-        private const val MAX_UTTERANCE_WAIT_MS = 10_000L
+        private const val LOG_TAG = "HeyIQ_Voice"
+        private const val MAX_UTTERANCE_WAIT_MS = 2_500L
 
         private val WAKE_GREETINGS = listOf(
             "Yes, need any help?",

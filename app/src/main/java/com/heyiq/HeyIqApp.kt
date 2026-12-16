@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.heyiq.agent.AgentOrchestrator
 import com.heyiq.agent.CloudPlannerClient
@@ -34,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class AppContainer(private val appContext: Context) {
@@ -109,13 +111,14 @@ class AppContainer(private val appContext: Context) {
         activeWakeSessionJob = coordinatorScope.launch {
             offlineVoiceSpeaker.stop()
             wakeWordEngine.pauseForCommandCapture()
-            agentOrchestrator.setListening(true, "Listening...")
+            agentOrchestrator.setListening(true)
 
             if (wakeWordEngine.isModelReady.value && hasMicPermission()) {
                 val captured = wakeWordEngine.listenForCommand(
                     timeoutMs = COMMAND_WINDOW_MS,
                     onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
                 )
+                if (!isActive) return@launch
                 if (!captured.isNullOrBlank()) {
                     agentOrchestrator.handleCommand(captured)
                 } else {
@@ -133,14 +136,18 @@ class AppContainer(private val appContext: Context) {
 
     fun stopManualVoiceCapture() {
         activeWakeSessionJob?.cancel()
+        wakeWordEngine.cancelCommandCapture()
         voiceCommandManager.stopListening()
         agentOrchestrator.setListening(false)
         wakeWordEngine.resumeAfterCommandCapture()
     }
 
     fun dismissWakeSession() {
+        Log.d("HeyIQ_Voice", "Dismiss wake session requested — stopping TTS & listening")
         activeWakeSessionJob?.cancel()
+        offlineVoiceSpeaker.stop()
         voiceCommandManager.stopListening()
+        wakeWordEngine.cancelCommandCapture()
         agentOrchestrator.dismissActiveBar()
         releaseScreenWakeLock()
         wakeWordEngine.resumeAfterCommandCapture()
@@ -181,21 +188,24 @@ class AppContainer(private val appContext: Context) {
             return
         }
 
-        // 1. Pause Vosk wake-word listening so it never hears its own TTS greeting
+        // 1. Stop Vosk wake-word SpeechService cleanly BEFORE speaking greeting
         wakeWordEngine.pauseForCommandCapture()
+        if (!kotlin.coroutines.coroutineContext.isActive) return
 
-        // 2. Display & speak varied random offline greeting
+        // 2. Display & speak varied random offline greeting (with 2.5s safety timer)
         val greeting = offlineVoiceSpeaker.nextWakeGreeting()
         agentOrchestrator.setGreeting(greeting)
         offlineVoiceSpeaker.speakAndAwait(greeting)
+        if (!kotlin.coroutines.coroutineContext.isActive) return
 
-        // 3. Immediately switch to 6-second open-vocabulary offline listening
-        agentOrchestrator.setListening(true, "Listening...")
+        // 3. Immediately switch to open-vocabulary offline command listening
+        agentOrchestrator.setListening(true)
         if (wakeWordEngine.isModelReady.value && hasMicPermission()) {
             val command = wakeWordEngine.listenForCommand(
                 timeoutMs = COMMAND_WINDOW_MS,
                 onPartial = { partial -> agentOrchestrator.setListening(true, partial) }
             )
+            if (!kotlin.coroutines.coroutineContext.isActive) return
             if (!command.isNullOrBlank()) {
                 agentOrchestrator.handleCommand(command)
             } else {
@@ -255,7 +265,7 @@ class AppContainer(private val appContext: Context) {
 
     companion object {
         private const val SCREEN_WAKE_TIMEOUT_MS = 12_000L
-        private const val COMMAND_WINDOW_MS = 6_000L
+        private const val COMMAND_WINDOW_MS = 7_000L
     }
 }
 

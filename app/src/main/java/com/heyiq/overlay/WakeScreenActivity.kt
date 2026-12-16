@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,6 +47,10 @@ class WakeScreenActivity : ComponentActivity() {
         setContent {
             HeyIqTheme {
                 val pillState by container.agentOrchestrator.pillState.collectAsState()
+
+                BackHandler(enabled = true) {
+                    container.dismissWakeSession()
+                }
 
                 LaunchedEffect(pillState.isAwakeBarVisible) {
                     if (!pillState.isAwakeBarVisible) {

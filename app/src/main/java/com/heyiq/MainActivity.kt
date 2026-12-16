@@ -2,6 +2,7 @@ package com.heyiq
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,9 @@ class MainActivity : ComponentActivity() {
                     // Render in-app full-screen liquid-gold glow overlay when Try "Hey iQ" Now
                     // is tapped before overlay permission or WakeForegroundService is active.
                     if (showInAppWakeOverlay) {
+                        BackHandler(enabled = true) {
+                            container.dismissWakeSession()
+                        }
                         WakeOverlayUi(
                             state = pillState,
                             visible = pillState.isAwakeBarVisible,

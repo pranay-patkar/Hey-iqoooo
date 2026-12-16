@@ -15,7 +15,10 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
@@ -67,7 +70,7 @@ class WakeForegroundService :
     private lateinit var powerManager: PowerManager
     private lateinit var keyguardManager: KeyguardManager
 
-    private var overlayView: ComposeView? = null
+    private var overlayView: View? = null
     private var detachJob: Job? = null
 
     override fun onCreate() {
@@ -146,8 +149,7 @@ class WakeForegroundService :
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -179,9 +181,35 @@ class WakeForegroundService :
             }
         }
 
+        val rootContainer = object : FrameLayout(this) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        container.dismissWakeSession()
+                    }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setViewTreeLifecycleOwner(this@WakeForegroundService)
+            setViewTreeSavedStateRegistryOwner(this@WakeForegroundService)
+            setViewTreeViewModelStoreOwner(this@WakeForegroundService)
+            addView(
+                composeView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
         runCatching {
-            windowManager.addView(composeView, params)
-            overlayView = composeView
+            windowManager.addView(rootContainer, params)
+            rootContainer.requestFocus()
+            overlayView = rootContainer
             _isOverlayAttached.value = true
         }
     }

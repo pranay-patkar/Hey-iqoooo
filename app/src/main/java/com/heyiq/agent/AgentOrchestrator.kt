@@ -1,5 +1,6 @@
 package com.heyiq.agent
 
+import android.util.Log
 import com.heyiq.accessibility.HeyIqAccessibilityService
 import com.heyiq.hardware.SystemControlExecutor
 import com.heyiq.hardware.ThermalBatteryMonitor
@@ -89,8 +90,8 @@ class AgentOrchestrator(
             autoCollapseJob?.cancel()
             _pillState.value = PillUiState(
                 mode = PillVisualMode.LISTENING,
-                headline = "Listening...",
-                detail = partialText.ifBlank { "Go ahead, I'm listening" },
+                headline = "Hey iQ",
+                detail = partialText.ifBlank { "Listening..." },
                 isAwakeBarVisible = true
             )
         } else if (_pillState.value.mode == PillVisualMode.LISTENING) {
@@ -138,6 +139,7 @@ class AgentOrchestrator(
 
         val uiTreeJson = HeyIqAccessibilityService.instance?.dumpActiveWindowTreeJson() ?: "[]"
         val result = intentRouter.route(command, uiTreeJson)
+        Log.d("HeyIQ_Voice", "Executed command '$command' -> $result")
 
         val spokenReply: String
         val pillHeadline: String

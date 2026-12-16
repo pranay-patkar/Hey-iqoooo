@@ -28,10 +28,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,13 +57,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,7 +77,7 @@ private val AuroraGold = Color(0xFFFFD100)
 private val RichAmber = Color(0xFFFF7A00)
 private val HotWhiteGold = Color(0xFFFFF5C0)
 private val DeepGold = Color(0xFFD98200)
-private val ObsidianGlass = Color(0xEE101014)
+private val CapsuleMatteDark = Color(0xFF141418)
 
 private val AURORA_GOLD_COLORS = intArrayOf(
     AuroraGold.toArgb(),
@@ -206,11 +206,9 @@ fun WakeOverlayUi(
         ) {
             EmergingAssistantCapsule(
                 state = state,
-                sweepAngle = sweepAngle,
-                auraPulse = auraPulse,
-                ignitionProgress = ignitionProgress,
                 isAudioActive = isAudioActive,
-                onClick = onCapsuleTap
+                onClick = onCapsuleTap,
+                onDismiss = onDismiss
             )
         }
     }
@@ -378,36 +376,12 @@ private fun LiquidGoldEdgeGlow(
 @Composable
 private fun EmergingAssistantCapsule(
     state: PillUiState,
-    sweepAngle: Float,
-    auraPulse: Float,
-    ignitionProgress: Float,
     isAudioActive: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    val density = LocalDensity.current
     val capsuleShape = RoundedCornerShape(30.dp)
-    val haloBlur = remember(density) {
-        BlurMaskFilter(with(density) { 18.dp.toPx() }.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
-    }
-    val rimGlowBlur = remember(density) {
-        BlurMaskFilter(with(density) { 5.dp.toPx() }.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
-    }
-    val haloPaint = remember(haloBlur) {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            maskFilter = haloBlur
-        }
-    }
-    val rimGlowPaint = remember(rimGlowBlur) {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            maskFilter = rimGlowBlur
-        }
-    }
-    val matrix = remember { Matrix() }
-    val capsuleRect = remember { RectF() }
-    var cachedCapsuleSize by remember { mutableStateOf(Pair(-1f, -1f)) }
-    var cachedCapsuleShader by remember { mutableStateOf<SweepGradient?>(null) }
+    var cumulativeDragY by remember { mutableFloatStateOf(0f) }
 
     val logoScale by animateFloatAsState(
         targetValue = if (isAudioActive) 1.0f else 0.96f,
@@ -415,71 +389,38 @@ private fun EmergingAssistantCapsule(
         label = "capsuleLogoPulse"
     )
 
+    val primaryLine = remember(state.mode, state.headline, state.detail) {
+        when {
+            state.mode == PillVisualMode.THERMAL_ALERT -> "${state.headline} · ${state.detail}"
+            state.detail.isNotBlank() -> state.detail
+            else -> state.headline
+        }
+    }
+
     Box(
         modifier = Modifier
             .widthIn(min = 280.dp, max = 380.dp)
             .fillMaxWidth()
-            .drawBehind {
-                if (size.width <= 0f || size.height <= 0f) return@drawBehind
-
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val cornerPx = 30.dp.toPx()
-                capsuleRect.set(0f, 0f, size.width, size.height)
-
-                val shader = if (cachedCapsuleSize.first == size.width &&
-                    cachedCapsuleSize.second == size.height &&
-                    cachedCapsuleShader != null
-                ) {
-                    cachedCapsuleShader!!
-                } else {
-                    SweepGradient(cx, cy, AURORA_GOLD_COLORS, AURORA_GOLD_STOPS).also {
-                        cachedCapsuleSize = size.width to size.height
-                        cachedCapsuleShader = it
-                    }
-                }
-                matrix.reset()
-                matrix.setRotate(sweepAngle, cx, cy)
-                shader.setLocalMatrix(matrix)
-
-                // Diffused golden outer bloom around capsule (zero hard boxy edges)
-                haloPaint.shader = shader
-                haloPaint.strokeWidth = 12.dp.toPx()
-                haloPaint.alpha = (0.48f * auraPulse * ignitionProgress * 255f)
-                    .toInt()
-                    .coerceIn(0, 255)
-
-                rimGlowPaint.shader = shader
-                rimGlowPaint.strokeWidth = 3.dp.toPx()
-                rimGlowPaint.alpha = (0.90f * auraPulse * ignitionProgress * 255f)
-                    .toInt()
-                    .coerceIn(0, 255)
-
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawRoundRect(capsuleRect, cornerPx, cornerPx, haloPaint)
-                    canvas.nativeCanvas.drawRoundRect(capsuleRect, cornerPx, cornerPx, rimGlowPaint)
-                }
-            }
             .clip(capsuleShape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xF217171C),
-                        ObsidianGlass
-                    )
-                )
-            )
+            .background(CapsuleMatteDark)
             .border(
-                width = 0.8.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        HotWhiteGold.copy(alpha = 0.36f),
-                        AuroraGold.copy(alpha = 0.14f),
-                        RichAmber.copy(alpha = 0.28f)
-                    )
-                ),
+                width = 1.dp,
+                color = Color.White.copy(alpha = 0.12f),
                 shape = capsuleShape
             )
+            .pointerInput(onDismiss) {
+                detectVerticalDragGestures(
+                    onDragStart = { cumulativeDragY = 0f },
+                    onDragEnd = { cumulativeDragY = 0f },
+                    onDragCancel = { cumulativeDragY = 0f }
+                ) { _, dragAmount ->
+                    cumulativeDragY += dragAmount
+                    if (cumulativeDragY > 48f) {
+                        cumulativeDragY = 0f
+                        onDismiss()
+                    }
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -493,8 +434,8 @@ private fun EmergingAssistantCapsule(
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             IqLogoMark(
-                size = 42.dp,
-                glowing = true,
+                size = 40.dp,
+                glowing = false,
                 modifier = Modifier.graphicsLayer {
                     scaleX = logoScale
                     scaleY = logoScale
@@ -503,32 +444,23 @@ private fun EmergingAssistantCapsule(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
+            AnimatedContent(
+                targetState = primaryLine,
+                transitionSpec = {
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                },
+                label = "capsuleSingleLineCrossfade",
+                modifier = Modifier.weight(1f)
+            ) { text ->
                 Text(
-                    text = state.headline,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium
                     ),
-                    color = HotWhiteGold,
-                    maxLines = 1,
+                    color = CrispWhite,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                AnimatedContent(
-                    targetState = state.detail,
-                    transitionSpec = {
-                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-                    },
-                    label = "capsuleDetailCrossfade"
-                ) { detailText ->
-                    Text(
-                        text = detailText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CrispWhite,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))

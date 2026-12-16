@@ -4,11 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -54,9 +56,10 @@ interface WakeWordEngine {
     fun start()
     fun stop()
     suspend fun pauseForCommandCapture()
+    fun cancelCommandCapture()
     fun resumeAfterCommandCapture()
     suspend fun listenForCommand(
-        timeoutMs: Long = 6_000L,
+        timeoutMs: Long = 7_000L,
         onPartial: (String) -> Unit = {}
     ): String?
     fun triggerSimulatedWake(inlineCommand: String? = null)
@@ -87,6 +90,15 @@ class VoskWakeWordEngine(
     private var wakeRecognizer: Recognizer? = null
     private var partialWakeLock: PowerManager.WakeLock? = null
     private var startJob: Job? = null
+
+    @Volatile
+    private var activeCommandService: SpeechService? = null
+
+    @Volatile
+    private var activeCommandDeferred: CompletableDeferred<String?>? = null
+
+    @Volatile
+    private var commandCaptureCancelled = false
 
     @Volatile
     private var isPausedForCommand = false
@@ -155,8 +167,19 @@ class VoskWakeWordEngine(
     override suspend fun pauseForCommandCapture() {
         isPausedForCommand = true
         audioMutex.withLock {
-            stopWakeServiceOnly()
+            if (wakeService != null || wakeRecognizer != null) {
+                stopWakeServiceOnly()
+                Log.d(LOG_TAG, "Wake SpeechService stopped and shut down")
+                delay(70L)
+            }
         }
+    }
+
+    override fun cancelCommandCapture() {
+        commandCaptureCancelled = true
+        activeCommandDeferred?.complete(null)
+        activeCommandDeferred = null
+        runCatching { activeCommandService?.stop() }
     }
 
     override fun resumeAfterCommandCapture() {
@@ -178,73 +201,123 @@ class VoskWakeWordEngine(
         val model = ensureModelLoaded() ?: return null
 
         return audioMutex.withLock {
-            stopWakeServiceOnly()
-            delay(90L)
+            if (wakeService != null || wakeRecognizer != null) {
+                stopWakeServiceOnly()
+                delay(80L)
+            }
 
+            commandCaptureCancelled = false
             val resultDeferred = CompletableDeferred<String?>()
+            activeCommandDeferred = resultDeferred
+
             val finished = AtomicBoolean(false)
             var latestPartial = ""
+            var silenceEndpointJob: Job? = null
             var commandRecognizer: Recognizer? = null
             var commandService: SpeechService? = null
 
             try {
+                // Brand-new open-vocabulary Recognizer with NO grammar string
                 commandRecognizer = Recognizer(model, SAMPLE_RATE_HZ)
                 commandService = SpeechService(commandRecognizer, SAMPLE_RATE_HZ)
+                activeCommandService = commandService
 
                 val listener = object : RecognitionListener {
                     override fun onPartialResult(hypothesis: String?) {
-                        val partial = extractField(hypothesis, "partial")
-                        if (partial.isNotEmpty()) {
+                        if (finished.get() || commandCaptureCancelled) return
+                        val partial = cleanTranscript(extractField(hypothesis, "partial"))
+                        if (partial.isNotEmpty() && partial != latestPartial) {
                             latestPartial = partial
+                            Log.d(LOG_TAG, "Partial text: '$partial'")
                             onPartial(partial)
+
+                            silenceEndpointJob?.cancel()
+                            silenceEndpointJob = engineScope.launch {
+                                delay(PARTIAL_STABILITY_ENDPOINT_MS)
+                                if (!commandCaptureCancelled && finished.compareAndSet(false, true)) {
+                                    Log.d(LOG_TAG, "Final text (1000ms partial endpoint): '$partial'")
+                                    runCatching { commandService.stop() }
+                                    resultDeferred.complete(partial)
+                                }
+                            }
                         }
                     }
 
                     override fun onResult(hypothesis: String?) {
-                        val text = extractField(hypothesis, "text")
+                        val text = cleanTranscript(extractField(hypothesis, "text"))
                         if (text.isNotEmpty() && finished.compareAndSet(false, true)) {
+                            silenceEndpointJob?.cancel()
+                            Log.d(LOG_TAG, "Final text (onResult): '$text'")
+                            runCatching { commandService.stop() }
                             resultDeferred.complete(text)
                         }
                     }
 
                     override fun onFinalResult(hypothesis: String?) {
-                        val text = extractField(hypothesis, "text")
+                        val text = cleanTranscript(extractField(hypothesis, "text"))
                         if (finished.compareAndSet(false, true)) {
-                            resultDeferred.complete(text.ifEmpty { latestPartial.ifEmpty { null } })
+                            silenceEndpointJob?.cancel()
+                            val resolved = if (commandCaptureCancelled) {
+                                null
+                            } else {
+                                text.ifEmpty { latestPartial.ifEmpty { null } }
+                            }
+                            Log.d(LOG_TAG, "Final text (onFinalResult): '$resolved'")
+                            resultDeferred.complete(resolved)
                         }
                     }
 
                     override fun onError(exception: Exception?) {
+                        Log.w(LOG_TAG, "Command SpeechService error: ${exception?.message}")
                         if (finished.compareAndSet(false, true)) {
-                            resultDeferred.complete(latestPartial.ifEmpty { null })
+                            silenceEndpointJob?.cancel()
+                            val resolved = if (commandCaptureCancelled) null else latestPartial.ifEmpty { null }
+                            resultDeferred.complete(resolved)
                         }
                     }
 
                     override fun onTimeout() {
                         if (finished.compareAndSet(false, true)) {
-                            resultDeferred.complete(latestPartial.ifEmpty { null })
+                            silenceEndpointJob?.cancel()
+                            val resolved = if (commandCaptureCancelled) null else latestPartial.ifEmpty { null }
+                            Log.d(LOG_TAG, "Command listening timeout: '$resolved'")
+                            resultDeferred.complete(resolved)
                         }
                     }
                 }
 
                 commandService.startListening(listener)
+                Log.d(LOG_TAG, "Command listening started (open-vocabulary Recognizer, timeout=${timeoutMs}ms)")
 
                 val captured = withTimeoutOrNull(timeoutMs) {
                     resultDeferred.await()
                 }
-                if (captured == null && finished.compareAndSet(false, true)) {
+                if (commandCaptureCancelled) {
+                    null
+                } else if (captured == null && finished.compareAndSet(false, true)) {
+                    silenceEndpointJob?.cancel()
                     runCatching { commandService.stop() }
                     latestPartial.ifEmpty { null }
                 } else {
                     captured
                 }
-            } catch (_: Throwable) {
-                latestPartial.ifEmpty { null }
+            } catch (err: Throwable) {
+                Log.e(LOG_TAG, "Command capture failed", err)
+                if (commandCaptureCancelled) null else latestPartial.ifEmpty { null }
             } finally {
-                runCatching { commandService?.stop() }
-                runCatching { commandService?.shutdown() }
-                runCatching { commandRecognizer?.close() }
-                delay(80L)
+                withContext(NonCancellable) {
+                    silenceEndpointJob?.cancel()
+                    if (activeCommandDeferred === resultDeferred) {
+                        activeCommandDeferred = null
+                    }
+                    if (activeCommandService === commandService) {
+                        activeCommandService = null
+                    }
+                    runCatching { commandService?.stop() }
+                    runCatching { commandService?.shutdown() }
+                    runCatching { commandRecognizer?.close() }
+                    delay(70L)
+                }
             }
         }
     }
@@ -334,6 +407,7 @@ class VoskWakeWordEngine(
 
         lastWakeTimestampMs = now
         isPausedForCommand = true
+        Log.d(LOG_TAG, "Wake detected: '$normalized'")
         _wakeEvents.tryEmit(WakeDetectionEvent(timestampMs = now, inlineCommand = null))
     }
 
@@ -480,6 +554,14 @@ class VoskWakeWordEngine(
         }.getOrDefault("")
     }
 
+    private fun cleanTranscript(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace("[unk]", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     private fun acquirePartialWakeLock() {
         runCatching {
             if (partialWakeLock == null) {
@@ -513,7 +595,9 @@ class VoskWakeWordEngine(
     }
 
     companion object {
+        private const val LOG_TAG = "HeyIQ_Voice"
         private const val SAMPLE_RATE_HZ = 16_000.0f
+        private const val PARTIAL_STABILITY_ENDPOINT_MS = 1_000L
         private const val MODEL_DIR_NAME = "vosk-model"
         private const val READY_MARKER = ".ready"
         private const val WAKE_DEBOUNCE_MS = 1_500L

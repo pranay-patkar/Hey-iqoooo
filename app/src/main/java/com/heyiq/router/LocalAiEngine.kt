@@ -120,7 +120,7 @@ class LocalAiEngine(
     }
 
     private fun scoreTopIntent(normalized: String, tokens: Set<String>): IntentCategory? {
-        // Explicit app launch ("open youtube", "launch chrome", "start spotify")
+        // Explicit app launch ("open youtube", "please open youtube", "launch chrome", "start spotify")
         if (APP_LAUNCH_REGEX.containsMatchIn(normalized) &&
             !normalized.contains("wifi") &&
             !normalized.contains("wi-fi") &&
@@ -346,8 +346,12 @@ class LocalAiEngine(
             }
 
             IntentCategory.APP_LAUNCH -> {
-                val targetApp = APP_LAUNCH_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                val outcome = systemControlExecutor.launchAppByQuery(targetApp.ifEmpty { rawCommand })
+                val rawTarget = APP_LAUNCH_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val cleanedTarget = rawTarget
+                    .replace(Regex("^(?:the|my)\\s+"), "")
+                    .replace(Regex("\\s+(?:app|application|please)$"), "")
+                    .trim()
+                val outcome = systemControlExecutor.launchAppByQuery(cleanedTarget.ifEmpty { rawCommand })
                 if (outcome.success) {
                     CommandResult.LocalExecuted(outcome.message, outcome.tier, elapsed())
                 } else {
@@ -425,10 +429,55 @@ class LocalAiEngine(
     }
 
     private fun normalize(input: String): String {
-        return input.lowercase(Locale.US)
+        var cleaned = input.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9:%' ]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+        // Strip common wake/polite prefixes from voice transcripts
+        cleaned = cleaned
+            .replace(Regex("^(?:hey iq|hey i q|hi iq|ok iq)\\s+"), "")
+            .replace(Regex("^(?:please|can you|could you|would you|hey|yo)\\s+"), "")
+            .replace(Regex("\\s+(?:please|for me)$"), "")
+            .trim()
+
+        return replaceSpokenNumberWords(cleaned)
+    }
+
+    private fun replaceSpokenNumberWords(text: String): String {
+        if (text.isEmpty()) return text
+        val tokens = text.split(' ')
+        val out = ArrayList<String>(tokens.size)
+        var i = 0
+        while (i < tokens.size) {
+            val token = tokens[i]
+            val tensValue = TENS_WORDS[token]
+            val unitValue = UNIT_WORDS[token]
+            if (tensValue != null) {
+                val nextUnit = tokens.getOrNull(i + 1)?.let { UNIT_WORDS[it] }
+                if (nextUnit != null && nextUnit in 1..9) {
+                    out.add((tensValue + nextUnit).toString())
+                    i += 2
+                    continue
+                }
+                out.add(tensValue.toString())
+                i++
+                continue
+            }
+            if (unitValue != null) {
+                out.add(unitValue.toString())
+                i++
+                continue
+            }
+            if (token == "hundred" && out.lastOrNull()?.toIntOrNull() == 1) {
+                out[out.lastIndex] = "100"
+                i++
+                continue
+            }
+            out.add(token)
+            i++
+        }
+        return out.joinToString(" ")
     }
 
     companion object {
@@ -436,5 +485,18 @@ class LocalAiEngine(
         private val VOLUME_EXPLICIT_REGEX = Regex("""(?:volume|sound|audio)\D*(\d{1,3})\s*%?""")
         private val ALARM_TIME_REGEX = Regex("""(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?""")
         private val TIMER_REGEX = Regex("""(\d+)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)""")
+
+        private val UNIT_WORDS = mapOf(
+            "zero" to 0, "one" to 1, "two" to 2, "three" to 3, "four" to 4,
+            "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9,
+            "ten" to 10, "eleven" to 11, "twelve" to 12, "thirteen" to 13,
+            "fourteen" to 14, "fifteen" to 15, "sixteen" to 16, "seventeen" to 17,
+            "eighteen" to 18, "nineteen" to 19
+        )
+
+        private val TENS_WORDS = mapOf(
+            "twenty" to 20, "thirty" to 30, "forty" to 40, "fifty" to 50,
+            "sixty" to 60, "seventy" to 70, "eighty" to 80, "ninety" to 90
+        )
     }
 }
