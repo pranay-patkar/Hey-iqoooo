@@ -198,7 +198,7 @@ class OfflineVoiceSpeaker(context: Context) {
     companion object {
         private const val LOG_TAG = "HeyIQ_Voice"
         const val GREETING_WAIT_MS = 2_500L
-        private const val DEFAULT_REPLY_WAIT_MS = 5_000L
+        private const val DEFAULT_REPLY_WAIT_MS = 10_000L
 
         private val WAKE_GREETINGS = listOf(
             "Yes, need any help?",

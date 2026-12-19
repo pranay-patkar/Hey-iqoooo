@@ -56,47 +56,64 @@ class LocalToolAgent(
             )
         }
 
-        val cleanedRaw = rawOutput
-            .replace("<|im_end|>", "")
-            .replace("<|endoftext|>", "")
-            .trim()
+        Log.d(LOG_TAG, "User='$userText' | Raw='$rawOutput'")
 
-        // Reconstruct prefilled '{"tool":"' JSON prefix when model returns continuation tokens
-        val prefilledOutput = when {
-            cleanedRaw.startsWith("{") -> cleanedRaw
-            cleanedRaw.startsWith("\"") && !cleanedRaw.startsWith("\":") ->
-                "{\"tool\":\"${cleanedRaw.removePrefix("\"")}"
-            else -> "{\"tool\":\"$cleanedRaw"
-        }
+        val cleanedRaw = sanitizeModelOutput(rawOutput)
+        val jsonText = extractFirstJsonObject(cleanedRaw)
 
-        val jsonText = extractFirstJsonObject(prefilledOutput)
-        if (jsonText == null) {
-            val directReply = cleanReplyText(cleanedRaw).ifBlank { "I'm ready to help." }
-            return ToolExecutionResult(
-                commandResult = CommandResult.LocalExecuted(
-                    summary = directReply,
-                    tier = ExecutionTier.STANDARD_API,
-                    latencyMs = latencyMs
+        if (jsonText != null) {
+            val parsed = runCatching { JSONObject(jsonText) }.getOrNull()
+            if (parsed != null) {
+                val tool = parsed.optString("tool", "reply").trim().lowercase(Locale.US)
+                val llmReply = extractReplyFromJson(parsed)
+                Log.d(LOG_TAG, "Parsed tool='$tool' reply='$llmReply' json=$jsonText")
+
+                // If it's a device action / weather / health tool, execute it directly.
+                if (tool in ACTION_TOOLS) {
+                    return executeTool(tool, parsed, llmReply, latencyMs)
+                }
+
+                // For "reply" (or unknown tool), only accept if it's meaningful, non-garbage text.
+                if (isValidSpokenReply(llmReply)) {
+                    return ToolExecutionResult(
+                        commandResult = CommandResult.LocalExecuted(
+                            summary = llmReply,
+                            tier = ExecutionTier.STANDARD_API,
+                            latencyMs = latencyMs
+                        ),
+                        shouldAutoCloseOverlay = false
+                    )
+                }
+
+                Log.w(LOG_TAG, "Discarding invalid/empty JSON reply='$llmReply' — running plain-text fallback")
+            }
+        } else {
+            // Qwen chose to answer directly in 1 short sentence without JSON.
+            val directReply = cleanReplyText(cleanedRaw)
+            if (isValidSpokenReply(directReply)) {
+                return ToolExecutionResult(
+                    commandResult = CommandResult.LocalExecuted(
+                        summary = directReply,
+                        tier = ExecutionTier.STANDARD_API,
+                        latencyMs = latencyMs
+                    ),
+                    shouldAutoCloseOverlay = false
                 )
-            )
+            }
+            Log.w(LOG_TAG, "Discarding garbage direct output='$directReply' — running plain-text fallback")
         }
 
-        val parsed = runCatching { JSONObject(jsonText) }.getOrNull()
-        if (parsed == null) {
-            return ToolExecutionResult(
-                commandResult = CommandResult.LocalExecuted(
-                    summary = cleanReplyText(cleanedRaw).ifBlank { "Done." },
-                    tier = ExecutionTier.STANDARD_API,
-                    latencyMs = latencyMs
-                )
-            )
-        }
-
-        val tool = parsed.optString("tool", "reply").trim().lowercase(Locale.US)
-        val llmReply = cleanReplyText(parsed.optString("reply", ""))
-        Log.d(LOG_TAG, "Parsed tool='$tool' json=$jsonText")
-
-        return executeTool(tool, parsed, llmReply, latencyMs)
+        // Plain-text Q&A retry with ZERO JSON instructions so questions always get a real answer.
+        val fallbackReply = generatePlainTextFallback(userText)
+        val totalLatencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        return ToolExecutionResult(
+            commandResult = CommandResult.LocalExecuted(
+                summary = fallbackReply,
+                tier = ExecutionTier.STANDARD_API,
+                latencyMs = totalLatencyMs
+            ),
+            shouldAutoCloseOverlay = false
+        )
     }
 
     private suspend fun executeTool(
@@ -110,13 +127,26 @@ class LocalToolAgent(
                 val appName = args.optString("app", "").trim()
                 val outcome = systemControlExecutor.openApp(appName)
                 val replyText = if (outcome.success) {
-                    llmReply.ifBlank { outcome.message }
+                    if (isValidSpokenReply(llmReply)) llmReply else outcome.message
                 } else {
                     outcome.message
                 }
                 ToolExecutionResult(
                     commandResult = outcomeToCommandResult(outcome, replyText, latencyMs),
                     shouldAutoCloseOverlay = outcome.success
+                )
+            }
+
+            "get_weather" -> {
+                val city = args.optString("city", "").trim()
+                val weatherText = systemControlExecutor.fetchWeather(city)
+                ToolExecutionResult(
+                    commandResult = CommandResult.LocalExecuted(
+                        summary = weatherText,
+                        tier = ExecutionTier.STANDARD_API,
+                        latencyMs = latencyMs
+                    ),
+                    shouldAutoCloseOverlay = false
                 )
             }
 
@@ -140,9 +170,10 @@ class LocalToolAgent(
                     }
                     else -> systemControlExecutor.setMediaVolumePercent(50)
                 }
-                val replyText = if (outcome.success) llmReply.ifBlank { outcome.message } else outcome.message
+                val replyText = if (outcome.success && isValidSpokenReply(llmReply)) llmReply else outcome.message
                 ToolExecutionResult(
-                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs)
+                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs),
+                    shouldAutoCloseOverlay = false
                 )
             }
 
@@ -150,27 +181,30 @@ class LocalToolAgent(
                 val hour = args.optInt("hour", 7).coerceIn(0, 23)
                 val minute = args.optInt("minute", 0).coerceIn(0, 59)
                 val outcome = systemControlExecutor.setAlarm(hour24 = hour, minute = minute)
-                val replyText = if (outcome.success) llmReply.ifBlank { outcome.message } else outcome.message
+                val replyText = if (outcome.success && isValidSpokenReply(llmReply)) llmReply else outcome.message
                 ToolExecutionResult(
-                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs)
+                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs),
+                    shouldAutoCloseOverlay = false
                 )
             }
 
             "set_dnd" -> {
                 val enabled = args.optBoolean("enabled", true)
                 val outcome = systemControlExecutor.setDoNotDisturb(enabled)
-                val replyText = if (outcome.success) llmReply.ifBlank { outcome.message } else outcome.message
+                val replyText = if (outcome.success && isValidSpokenReply(llmReply)) llmReply else outcome.message
                 ToolExecutionResult(
-                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs)
+                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs),
+                    shouldAutoCloseOverlay = false
                 )
             }
 
             "set_flashlight" -> {
                 val enabled = args.optBoolean("enabled", true)
                 val outcome = systemControlExecutor.setFlashlight(enabled)
-                val replyText = if (outcome.success) llmReply.ifBlank { outcome.message } else outcome.message
+                val replyText = if (outcome.success && isValidSpokenReply(llmReply)) llmReply else outcome.message
                 ToolExecutionResult(
-                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs)
+                    commandResult = outcomeToCommandResult(outcome, replyText, latencyMs),
+                    shouldAutoCloseOverlay = false
                 )
             }
 
@@ -182,7 +216,7 @@ class LocalToolAgent(
                     "display", "brightness" -> systemControlExecutor.openDisplaySettings()
                     else -> systemControlExecutor.openSystemSettings()
                 }
-                val replyText = if (outcome.success) llmReply.ifBlank { outcome.message } else outcome.message
+                val replyText = if (outcome.success && isValidSpokenReply(llmReply)) llmReply else outcome.message
                 ToolExecutionResult(
                     commandResult = outcomeToCommandResult(outcome, replyText, latencyMs),
                     shouldAutoCloseOverlay = outcome.success
@@ -192,29 +226,52 @@ class LocalToolAgent(
             "device_health" -> {
                 val snap = thermalBatteryMonitor.thermalState.value
                 val tempC = snap.temperatureCelsius.toInt()
-                val fallback = if (snap.isAlertTriggered) {
+                val healthSummary = if (snap.isAlertTriggered) {
                     "Your phone is warm at $tempC°C with ${snap.batteryLevelPercent}% battery."
                 } else {
                     "Your phone is cool at $tempC°C with ${snap.batteryLevelPercent}% battery."
                 }
                 ToolExecutionResult(
                     commandResult = CommandResult.LocalExecuted(
-                        summary = llmReply.ifBlank { fallback },
+                        summary = healthSummary,
                         tier = ExecutionTier.STANDARD_API,
                         latencyMs = latencyMs
-                    )
+                    ),
+                    shouldAutoCloseOverlay = false
                 )
             }
 
             else -> {
                 ToolExecutionResult(
                     commandResult = CommandResult.LocalExecuted(
-                        summary = llmReply.ifBlank { "I'm ready to help." },
+                        summary = if (isValidSpokenReply(llmReply)) llmReply else "I'm ready to help.",
                         tier = ExecutionTier.STANDARD_API,
                         latencyMs = latencyMs
-                    )
+                    ),
+                    shouldAutoCloseOverlay = false
                 )
             }
+        }
+    }
+
+    private suspend fun generatePlainTextFallback(userText: String): String {
+        val plainPrompt =
+            "<|im_start|>system\nYou are Hey iQ, a helpful offline assistant. Answer the user's question accurately in 1 short, clear sentence.<|im_end|>\n" +
+                "<|im_start|>user\n$userText<|im_end|>\n" +
+                "<|im_start|>assistant\n"
+
+        val fallbackGen = llmEngine.generate(plainPrompt)
+        val rawFallback = fallbackGen.getOrElse { err ->
+            Log.e(LOG_TAG, "Plain-text fallback LLM failed for '$userText'", err)
+            return "Sorry, I couldn't answer that right now."
+        }
+
+        Log.d(LOG_TAG, "Fallback User='$userText' | Raw='$rawFallback'")
+        val cleaned = cleanReplyText(sanitizeModelOutput(rawFallback))
+        return if (isValidSpokenReply(cleaned)) {
+            cleaned
+        } else {
+            "Sorry, I couldn't answer that right now."
         }
     }
 
@@ -252,32 +309,52 @@ class LocalToolAgent(
         val nowText = SimpleDateFormat("h:mm a, EEEE MMM d", Locale.getDefault()).format(Date())
 
         val systemPrompt = """
-You are Hey iQ, an on-device Android assistant. Reply ONLY with ONE valid JSON object.
-
-Tools:
-- {"tool":"open_app","app":"<app name>","reply":"Opening <app>."}
-- {"tool":"set_volume","level":<0-100|"up"|"down"|"mute">,"reply":"..."}
-- {"tool":"set_alarm","hour":<0-23>,"minute":<0-59>,"reply":"..."}
-- {"tool":"set_dnd","enabled":<true|false>,"reply":"..."}
-- {"tool":"set_flashlight","enabled":<true|false>,"reply":"..."}
-- {"tool":"open_settings","section":"wifi|bluetooth|display|main","reply":"..."}
-- {"tool":"device_health","reply":"..."}
-- {"tool":"reply","reply":"<1-2 short spoken sentences>"}
+You are Hey iQ, a fast Android assistant.
+If the user wants a device action, output one JSON line using one of these tools: open_app, set_volume, set_alarm, set_dnd, set_flashlight, open_settings, device_health, get_weather.
+Otherwise, output {"tool":"reply","reply":"<short clear answer>"} OR just answer directly in 1 short sentence.
 
 Examples:
-User: open youtube
-{"tool":"open_app","app":"YouTube","reply":"Opening YouTube."}
-User: set volume 50
-{"tool":"set_volume","level":50,"reply":"Volume set to 50 percent."}
-User: how hot is my phone
-{"tool":"device_health","reply":"Your phone is cool at $tempC°C with ${thermal.batteryLevelPercent}% battery."}
+open youtube -> {"tool":"open_app","app":"YouTube","reply":"Opening YouTube."}
+what is today's weather -> {"tool":"get_weather","city":"","reply":"Checking the weather."}
+what is 2+2 -> {"tool":"reply","reply":"2 plus 2 is 4."}
+how hot is my phone -> {"tool":"device_health","reply":"Checking phone health."}
 
 Installed Apps: $appsListText
 Device: Battery ${thermal.batteryLevelPercent}% ($chargingLabel), Temp ${tempC}°C ($thermalStatus)
 Time: $nowText
         """.trimIndent()
 
-        return "<|im_start|>system\n$systemPrompt<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n{\"tool\":\""
+        return "<|im_start|>system\n$systemPrompt<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n"
+    }
+
+    private fun sanitizeModelOutput(raw: String): String {
+        return raw
+            .replace("<|im_end|>", "")
+            .replace("<|endoftext|>", "")
+            .replace("<|im_start|>", "")
+            .replace(Regex("```(?:json)?", RegexOption.IGNORE_CASE), "")
+            .replace("```", "")
+            .replace("\\n", " ")
+            .trim()
+    }
+
+    private fun extractReplyFromJson(json: JSONObject): String {
+        for (key in REPLY_KEYS) {
+            if (!json.has(key) || json.isNull(key)) continue
+            val value = cleanReplyText(json.optString(key, ""))
+            if (value.isNotEmpty()) {
+                return value
+            }
+        }
+        return ""
+    }
+
+    private fun isValidSpokenReply(reply: String): Boolean {
+        val trimmed = reply.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed == "}" || trimmed == "{" || trimmed == "{}") return false
+        if (trimmed.startsWith("{") || trimmed.endsWith("}") && trimmed.contains("\":")) return false
+        return trimmed.count { it.isLetterOrDigit() } >= 2
     }
 
     private fun cleanReplyText(raw: String): String {
@@ -327,5 +404,18 @@ Time: $nowText
 
     companion object {
         private const val LOG_TAG = "HeyIQ_LLM"
+
+        private val ACTION_TOOLS = setOf(
+            "open_app",
+            "set_volume",
+            "set_alarm",
+            "set_dnd",
+            "set_flashlight",
+            "open_settings",
+            "device_health",
+            "get_weather"
+        )
+
+        private val REPLY_KEYS = listOf("reply", "answer", "response", "message", "text")
     }
 }

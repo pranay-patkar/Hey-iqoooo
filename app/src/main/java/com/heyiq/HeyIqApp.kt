@@ -133,6 +133,7 @@ class AppContainer(private val appContext: Context) {
 
     fun startManualVoiceCapture() {
         activeWakeSessionJob?.cancel()
+        agentOrchestrator.cancelAutoCollapse()
         activeWakeSessionJob = coordinatorScope.launch {
             offlineVoiceSpeaker.stop()
             voiceCommandManager.stopListening()

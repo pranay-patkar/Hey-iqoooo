@@ -120,6 +120,11 @@ class AgentOrchestrator(
         )
     }
 
+    fun cancelAutoCollapse() {
+        autoCollapseJob?.cancel()
+        autoCollapseJob = null
+    }
+
     fun showTransientNoticeAndCollapse(
         headline: String,
         detail: String,
@@ -227,7 +232,8 @@ class AgentOrchestrator(
             try {
                 voiceSpeaker.speakAndAwait(spokenReply)
             } finally {
-                if (!_pillState.value.isTypingMode) {
+                val current = _pillState.value
+                if (current.mode == PillVisualMode.SPEAKING && !current.isTypingMode) {
                     _pillState.value = PillUiState(
                         mode = PillVisualMode.IDLE,
                         headline = pillHeadline,
@@ -236,7 +242,7 @@ class AgentOrchestrator(
                         isAwakeBarVisible = true,
                         isTypingMode = false
                     )
-                    scheduleAutoCollapse()
+                    scheduleAutoCollapse(AUTO_COLLAPSE_DELAY_MS)
                 }
             }
         }
@@ -319,7 +325,7 @@ class AgentOrchestrator(
     }
 
     companion object {
-        private const val AUTO_COLLAPSE_DELAY_MS = 2_800L
-        private const val AUTO_CLOSE_VISUAL_BEAT_MS = 650L
+        private const val AUTO_COLLAPSE_DELAY_MS = 4_500L
+        private const val AUTO_CLOSE_VISUAL_BEAT_MS = 1_200L
     }
 }

@@ -8,6 +8,7 @@ import android.graphics.SweepGradient
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -446,6 +448,8 @@ private fun EmergingAssistantCapsule(
         modifier = Modifier
             .widthIn(min = 280.dp, max = 396.dp)
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .animateContentSize(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
             .clip(capsuleShape)
             .background(CapsuleMatteDark)
             .border(
@@ -567,7 +571,7 @@ private fun EmergingAssistantCapsule(
                             fontWeight = FontWeight.Medium
                         ),
                         color = CrispWhite,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

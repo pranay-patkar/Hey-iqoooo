@@ -15,7 +15,11 @@ import android.util.Log
 import com.heyiq.accessibility.HeyIqAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 enum class ExecutionTier {
@@ -46,6 +50,15 @@ class SystemControlExecutor(
 
     private val notificationManager: NotificationManager
         get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private val weatherHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     fun setDoNotDisturb(enabled: Boolean): HardwareExecutionOutcome {
         if (!notificationManager.isNotificationPolicyAccessGranted) {
@@ -517,6 +530,48 @@ class SystemControlExecutor(
                 tier = ExecutionTier.STANDARD_API,
                 message = "Couldn't toggle the flashlight."
             )
+        }
+    }
+
+    suspend fun fetchWeather(city: String): String = withContext(Dispatchers.IO) {
+        val cleanedCity = city.trim()
+        val url = if (cleanedCity.isBlank()) {
+            "https://wttr.in/?format=%l:+%C,+%t,+humidity+%h"
+        } else {
+            val encodedCity = runCatching {
+                URLEncoder.encode(cleanedCity, "UTF-8").replace("+", "%20")
+            }.getOrDefault(cleanedCity)
+            "https://wttr.in/$encodedCity?format=%l:+%C,+%t,+humidity+%h"
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "curl/7.81.0")
+            .build()
+
+        runCatching {
+            weatherHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w("HeyIQ_Weather", "wttr.in HTTP ${response.code} for '$cleanedCity'")
+                    return@withContext "I'm offline right now, so I can't check live weather."
+                }
+                val body = response.body?.string().orEmpty()
+                val formatted = body
+                    .replace(Regex("\\s+"), " ")
+                    .replace("+", "")
+                    .replace(" ,", ",")
+                    .trim()
+
+                if (formatted.isBlank() || formatted.contains("Unknown location", ignoreCase = true)) {
+                    "I couldn't find live weather for that location."
+                } else {
+                    Log.d("HeyIQ_Weather", "Weather result: '$formatted'")
+                    formatted
+                }
+            }
+        }.getOrElse { err ->
+            Log.w("HeyIQ_Weather", "Weather fetch failed: ${err.localizedMessage}")
+            "I'm offline right now, so I can't check live weather."
         }
     }
 
