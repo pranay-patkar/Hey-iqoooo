@@ -15,6 +15,7 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.heyiq.agent.AgentOrchestrator
+import com.heyiq.ai.HybridAiBrain
 import com.heyiq.ai.LocalToolAgent
 import com.heyiq.ai.OnDeviceLlmEngine
 import com.heyiq.camera.VisionTextExtractor
@@ -49,15 +50,21 @@ class AppContainer(private val appContext: Context) {
     val systemControlExecutor: SystemControlExecutor = SystemControlExecutor(appContext, shizukuBridge)
     val thermalBatteryMonitor: ThermalBatteryMonitor = ThermalBatteryMonitor(appContext)
     val onDeviceLlmEngine: OnDeviceLlmEngine = OnDeviceLlmEngine(appContext)
+    val voiceWakePreferences: VoiceWakePreferences = VoiceWakePreferences(appContext)
     val localToolAgent: LocalToolAgent = LocalToolAgent(
         llmEngine = onDeviceLlmEngine,
         systemControlExecutor = systemControlExecutor,
         thermalBatteryMonitor = thermalBatteryMonitor
     )
-    val intentRouter: IntentRouter = IntentRouter(
-        localToolAgent = localToolAgent
+    val hybridAiBrain: HybridAiBrain = HybridAiBrain(
+        appContext = appContext,
+        localToolAgent = localToolAgent,
+        systemControlExecutor = systemControlExecutor,
+        thermalBatteryMonitor = thermalBatteryMonitor
     )
-    val voiceWakePreferences: VoiceWakePreferences = VoiceWakePreferences(appContext)
+    val intentRouter: IntentRouter = IntentRouter(
+        hybridAiBrain = hybridAiBrain
+    )
     val offlineVoiceSpeaker: OfflineVoiceSpeaker = OfflineVoiceSpeaker(appContext)
     val voiceCommandManager: VoiceCommandManager = VoiceCommandManager(appContext)
     val wakeWordEngine: WakeWordEngine = VoskWakeWordEngine(appContext)
@@ -350,6 +357,9 @@ class AppContainer(private val appContext: Context) {
             mainHandler.postDelayed(releaseWakeLockRunnable, SCREEN_WAKE_TIMEOUT_MS)
 
             WakeScreenActivity.launch(appContext)
+            if (!powerManager.isInteractive) {
+                WakeScreenActivity.postFullScreenWakeNotification(appContext)
+            }
         }
     }
 
@@ -370,7 +380,7 @@ class AppContainer(private val appContext: Context) {
     }
 
     companion object {
-        private const val SCREEN_WAKE_TIMEOUT_MS = 12_000L
+        private const val SCREEN_WAKE_TIMEOUT_MS = 10_000L
         private const val COMMAND_WINDOW_MS = 8_500L
         private const val POST_GREETING_ECHO_DELAY_MS = 350L
         private const val NO_SPEECH_NOTICE_MS = 4_000L

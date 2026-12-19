@@ -6,8 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Persists the one-time always-on "Hey iQ" Voice Wake toggle and whether battery
- * optimization exemption has already been prompted once.
+ * Persists the one-time always-on "Hey iQ" Voice Wake toggle and battery optimization prompt state.
  */
 class VoiceWakePreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

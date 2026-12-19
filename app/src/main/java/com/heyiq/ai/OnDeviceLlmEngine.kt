@@ -201,7 +201,7 @@ class OnDeviceLlmEngine(context: Context) {
         return runCatching {
             val options = LlmInference.LlmInferenceOptions.builder()
                 .setModelPath(file.absolutePath)
-                .setMaxTokens(512)
+                .setMaxTokens(96)
                 .setPreferredBackend(LlmInference.Backend.CPU)
                 .build()
 

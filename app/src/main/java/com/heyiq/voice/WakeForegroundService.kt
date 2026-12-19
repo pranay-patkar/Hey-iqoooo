@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 /**
  * Always-on background ForegroundService (microphone | specialUse) keeping silent Vosk
@@ -100,6 +101,7 @@ class WakeForegroundService :
             }
         }
 
+        activeServiceRef = WeakReference(this)
         _isRunning.value = true
         ensureWakeListeningIfEnabled(container)
     }
@@ -121,6 +123,9 @@ class WakeForegroundService :
     }
 
     override fun onDestroy() {
+        if (activeServiceRef?.get() === this) {
+            activeServiceRef = null
+        }
         _isRunning.value = false
         detachJob?.cancel()
         removeOverlayImmediately()
@@ -301,6 +306,12 @@ class WakeForegroundService :
 
         private val _isOverlayAttached = MutableStateFlow(false)
         val isOverlayAttached: StateFlow<Boolean> = _isOverlayAttached.asStateFlow()
+
+        @Volatile
+        private var activeServiceRef: WeakReference<WakeForegroundService>? = null
+
+        val activeInstance: WakeForegroundService?
+            get() = activeServiceRef?.get()
 
         fun start(context: Context) {
             val intent = Intent(context, WakeForegroundService::class.java)

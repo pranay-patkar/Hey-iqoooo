@@ -1,14 +1,13 @@
 package com.heyiq.router
 
-import com.heyiq.ai.LocalToolAgent
+import com.heyiq.ai.HybridAiBrain
 import com.heyiq.ai.ToolExecutionResult
 
 /**
- * Pure on-device LLM intent router powered by LocalToolAgent (Qwen 2.5 0.5B Instruct via MediaPipe).
- * Zero hardcoded keyword rules and zero fake offline fallbacks.
+ * Universal intent router powered by HybridAiBrain (fast Gemini 2.5 Flash online + local Qwen fallback).
  */
 class IntentRouter(
-    private val localToolAgent: LocalToolAgent
+    private val hybridAiBrain: HybridAiBrain
 ) {
     suspend fun routeWithMeta(rawCommand: String): ToolExecutionResult {
         val command = rawCommand.trim()
@@ -17,7 +16,7 @@ class IntentRouter(
                 commandResult = CommandResult.Error("Please say or type a command.")
             )
         }
-        return localToolAgent.process(command)
+        return hybridAiBrain.process(command)
     }
 
     suspend fun route(

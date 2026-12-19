@@ -15,9 +15,10 @@ val localProps = Properties().apply {
     }
 }
 
-val llmApiKey: String = localProps
-    .getProperty("LLM_API_KEY", "")
-    .trim()
+val llmApiKey: String = (
+    localProps.getProperty("LLM_API_KEY")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty("GEMINI_API_KEY", "").trim()
+)
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 

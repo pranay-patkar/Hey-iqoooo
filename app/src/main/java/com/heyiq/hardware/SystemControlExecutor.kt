@@ -13,6 +13,8 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
 import com.heyiq.accessibility.HeyIqAccessibilityService
+import com.heyiq.overlay.WakeScreenActivity
+import com.heyiq.voice.WakeForegroundService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -27,6 +29,12 @@ enum class ExecutionTier {
     SHIZUKU_SHELL,
     ACCESSIBILITY_FALLBACK
 }
+
+data class ToolResult(
+    val success: Boolean,
+    val message: String,
+    val missingPermission: String? = null
+)
 
 data class HardwareExecutionOutcome(
     val success: Boolean,
@@ -83,19 +91,115 @@ class SystemControlExecutor(
         )
     }
 
-    fun setMediaVolumePercent(percent: Int): HardwareExecutionOutcome {
-        val clamped = percent.coerceIn(0, 100)
+    fun setVolume(action: String, level: Int? = null): ToolResult {
+        val normalized = action.trim().lowercase(Locale.US)
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val targetIndex = ((maxVol * clamped) / 100f).roundToInt().coerceIn(0, maxVol)
-        audioManager.setStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            targetIndex,
-            AudioManager.FLAG_SHOW_UI
-        )
+        val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+
+        runCatching {
+            when (normalized) {
+                "up", "increase", "louder", "raise" -> {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_RAISE,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_RAISE,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                }
+                "down", "decrease", "lower", "quieter" -> {
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                    audioManager.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                }
+                "mute", "silent" -> {
+                    audioManager.setStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        0,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                }
+                "unmute" -> {
+                    val target = if (currentVol == 0) (maxVol * 0.5f).roundToInt().coerceAtLeast(1) else currentVol
+                    audioManager.setStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        target,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                }
+                else -> {
+                    val clamped = (level ?: 50).coerceIn(0, 100)
+                    val targetIndex = ((maxVol * clamped) / 100f).roundToInt().coerceIn(0, maxVol)
+                    audioManager.setStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        targetIndex,
+                        AudioManager.FLAG_SHOW_UI
+                    )
+                }
+            }
+        }.onFailure { err ->
+            Log.e(EXEC_TAG, "setVolume failed", err)
+            return ToolResult(success = false, message = "Couldn't change volume right now.")
+        }
+
+        val updatedVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val actualPercent = ((updatedVol * 100f) / maxVol).roundToInt().coerceIn(0, 100)
+        val msg = if (actualPercent == 0) "Media muted." else "Volume is now at $actualPercent%."
+        return ToolResult(success = true, message = msg)
+    }
+
+    suspend fun setBrightness(level: Int): ToolResult {
+        val clamped = level.coerceIn(0, 100)
+        if (!Settings.System.canWrite(context)) {
+            val manageIntent = Intent(
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivitySafely(manageIntent, unlockIfNeeded = true)
+            return ToolResult(
+                success = false,
+                message = "Please allow Modify System Settings for Hey iQ so I can change brightness.",
+                missingPermission = Settings.ACTION_MANAGE_WRITE_SETTINGS
+            )
+        }
+
+        return runCatching {
+            val brightnessValue = ((clamped / 100f) * 255f).roundToInt().coerceIn(0, 255)
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+                brightnessValue
+            )
+            Log.d(EXEC_TAG, "Brightness set to $clamped% ($brightnessValue/255)")
+            ToolResult(success = true, message = "Brightness set to $clamped%.")
+        }.getOrElse { err ->
+            Log.e(EXEC_TAG, "setBrightness failed", err)
+            ToolResult(success = false, message = "Couldn't change screen brightness.")
+        }
+    }
+
+    fun setMediaVolumePercent(percent: Int): HardwareExecutionOutcome {
+        val result = setVolume(action = "set", level = percent)
         return HardwareExecutionOutcome(
-            success = true,
+            success = result.success,
             tier = ExecutionTier.STANDARD_API,
-            message = if (clamped == 0) "Media muted." else "Volume set to $clamped percent."
+            message = result.message,
+            missingPermission = result.missingPermission
         )
     }
 
@@ -105,6 +209,63 @@ class SystemControlExecutor(
         val currentPercent = ((currentVol * 100f) / maxVol).roundToInt()
         val targetPercent = (currentPercent + deltaPercent).coerceIn(0, 100)
         return setMediaVolumePercent(targetPercent)
+    }
+
+    suspend fun openSettings(section: String): ToolResult {
+        val normalized = section.trim().lowercase(Locale.US)
+        val (primaryIntent, fallbackIntent, label) = when (normalized) {
+            "wifi", "wi-fi", "internet" -> Triple(
+                Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY),
+                Intent(Settings.ACTION_WIFI_SETTINGS),
+                "Wi-Fi settings"
+            )
+            "bluetooth" -> Triple(
+                Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+                "Bluetooth settings"
+            )
+            "display", "brightness", "screen" -> Triple(
+                Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+                "Display settings"
+            )
+            "sound", "audio", "volume" -> Triple(
+                Intent(Settings.ACTION_SOUND_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+                "Sound settings"
+            )
+            "battery", "power" -> Triple(
+                Intent(Intent.ACTION_POWER_USAGE_SUMMARY),
+                Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS),
+                "Battery settings"
+            )
+            "location", "gps" -> Triple(
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+                "Location settings"
+            )
+            else -> Triple(
+                Intent(Settings.ACTION_SETTINGS),
+                null,
+                "Settings"
+            )
+        }
+
+        primaryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        val launched = startActivitySafely(primaryIntent, unlockIfNeeded = true)
+        if (launched) {
+            return ToolResult(success = true, message = "Opening $label.")
+        }
+
+        if (fallbackIntent != null) {
+            fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            val fallbackOk = startActivitySafely(fallbackIntent, unlockIfNeeded = true)
+            if (fallbackOk) {
+                return ToolResult(success = true, message = "Opening $label.")
+            }
+        }
+
+        return ToolResult(success = false, message = "Couldn't open $label.")
     }
 
     fun openWifiSettingsOrToggle(enable: Boolean? = null): HardwareExecutionOutcome {
@@ -137,13 +298,15 @@ class SystemControlExecutor(
         val fallbackIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
-            .onFailure { context.startActivity(fallbackIntent) }
+        val ok = runCatching { selectLaunchContext().startActivity(intent); true }
+            .getOrElse {
+                runCatching { selectLaunchContext().startActivity(fallbackIntent); true }.getOrDefault(false)
+            }
 
         return HardwareExecutionOutcome(
-            success = true,
+            success = ok,
             tier = ExecutionTier.STANDARD_API,
-            message = "Opened Wi-Fi settings."
+            message = if (ok) "Opening Wi-Fi settings." else "Couldn't open Wi-Fi settings."
         )
     }
 
@@ -151,11 +314,11 @@ class SystemControlExecutor(
         val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        val ok = runCatching { selectLaunchContext().startActivity(intent); true }.getOrDefault(false)
         return HardwareExecutionOutcome(
-            success = true,
+            success = ok,
             tier = ExecutionTier.STANDARD_API,
-            message = "Opened Bluetooth settings."
+            message = if (ok) "Opening Bluetooth settings." else "Couldn't open Bluetooth settings."
         )
     }
 
@@ -163,11 +326,11 @@ class SystemControlExecutor(
         val intent = Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        val ok = runCatching { selectLaunchContext().startActivity(intent); true }.getOrDefault(false)
         return HardwareExecutionOutcome(
-            success = true,
+            success = ok,
             tier = ExecutionTier.STANDARD_API,
-            message = "Opened display settings."
+            message = if (ok) "Opening display settings." else "Couldn't open display settings."
         )
     }
 
@@ -175,11 +338,11 @@ class SystemControlExecutor(
         val intent = Intent(Settings.ACTION_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        val ok = runCatching { selectLaunchContext().startActivity(intent); true }.getOrDefault(false)
         return HardwareExecutionOutcome(
-            success = true,
+            success = ok,
             tier = ExecutionTier.STANDARD_API,
-            message = "Opened settings."
+            message = if (ok) "Opening settings." else "Couldn't open settings."
         )
     }
 
@@ -247,15 +410,11 @@ class SystemControlExecutor(
         }
     }
 
-    suspend fun openApp(requestedName: String): HardwareExecutionOutcome {
+    suspend fun openApp(requestedName: String): ToolResult {
         val raw = requestedName.trim()
         val normalizedQuery = normalizeAppToken(raw)
         if (normalizedQuery.isEmpty()) {
-            return HardwareExecutionOutcome(
-                success = false,
-                tier = ExecutionTier.STANDARD_API,
-                message = "Tell me which app to open."
-            )
+            return ToolResult(success = false, message = "Tell me which app to open.")
         }
 
         val resolvedQuery = APP_ALIASES[normalizedQuery] ?: normalizedQuery
@@ -264,7 +423,8 @@ class SystemControlExecutor(
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
         val candidates = runCatching {
-            pm.queryIntentActivities(launcherIntent, 0)
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
                 .mapNotNull { info ->
                     val activityInfo = info.activityInfo ?: return@mapNotNull null
                     val pkg = activityInfo.packageName ?: return@mapNotNull null
@@ -294,53 +454,29 @@ class SystemControlExecutor(
             }
 
         Log.d(
-            "HeyIQ_Voice",
+            EXEC_TAG,
             "openApp('$raw' -> '$resolvedQuery'): candidates=${candidates.size}, match=${bestMatch?.packageName}/${bestMatch?.activityName}"
         )
 
         if (bestMatch != null) {
-            val componentIntent = Intent.makeMainActivity(
+            val launchIntent = pm.getLaunchIntentForPackage(bestMatch.packageName)
+                ?: Intent.makeMainActivity(ComponentName(bestMatch.packageName, bestMatch.activityName))
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+
+            val launched = startActivitySafely(launchIntent, unlockIfNeeded = true)
+            if (launched) {
+                return ToolResult(success = true, message = "Opening ${bestMatch.label}.")
+            }
+
+            // Second attempt using explicit ComponentName in case getLaunchIntentForPackage resolved poorly.
+            val explicitIntent = Intent.makeMainActivity(
                 ComponentName(bestMatch.packageName, bestMatch.activityName)
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            if (startActivitySafely(explicitIntent, unlockIfNeeded = true)) {
+                return ToolResult(success = true, message = "Opening ${bestMatch.label}.")
             }
 
-            val launchedMain = runCatching {
-                withContext(Dispatchers.Main) {
-                    context.startActivity(componentIntent)
-                }
-                true
-            }.getOrElse { err ->
-                Log.w("HeyIQ_Voice", "makeMainActivity failed for ${bestMatch.packageName}, trying getLaunchIntentForPackage", err)
-                false
-            }
-
-            if (launchedMain) {
-                return HardwareExecutionOutcome(
-                    success = true,
-                    tier = ExecutionTier.STANDARD_API,
-                    message = "Opening ${bestMatch.label}."
-                )
-            }
-
-            val fallbackIntent = pm.getLaunchIntentForPackage(bestMatch.packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            if (fallbackIntent != null) {
-                val launchedFallback = runCatching {
-                    withContext(Dispatchers.Main) {
-                        context.startActivity(fallbackIntent)
-                    }
-                    true
-                }.getOrDefault(false)
-                if (launchedFallback) {
-                    return HardwareExecutionOutcome(
-                        success = true,
-                        tier = ExecutionTier.STANDARD_API,
-                        message = "Opening ${bestMatch.label}."
-                    )
-                }
-            }
+            return ToolResult(success = false, message = "Android blocked opening ${bestMatch.label}.")
         }
 
         val hintedPackages = KNOWN_PACKAGE_CANDIDATES[resolvedQuery]
@@ -352,20 +488,9 @@ class SystemControlExecutor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             } ?: continue
 
-            val launched = runCatching {
-                withContext(Dispatchers.Main) {
-                    context.startActivity(hintIntent)
-                }
-                true
-            }.getOrDefault(false)
-
-            if (launched) {
+            if (startActivitySafely(hintIntent, unlockIfNeeded = true)) {
                 val friendlyName = resolvedQuery.replaceFirstChar { it.uppercaseChar() }
-                return HardwareExecutionOutcome(
-                    success = true,
-                    tier = ExecutionTier.STANDARD_API,
-                    message = "Opening $friendlyName."
-                )
+                return ToolResult(success = true, message = "Opening $friendlyName.")
             }
         }
 
@@ -373,27 +498,58 @@ class SystemControlExecutor(
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val openedWeb = runCatching {
-                withContext(Dispatchers.Main) {
-                    context.startActivity(webIntent)
-                }
-                true
-            }.getOrDefault(false)
-
-            if (openedWeb) {
-                return HardwareExecutionOutcome(
-                    success = true,
-                    tier = ExecutionTier.STANDARD_API,
-                    message = "Opening YouTube."
-                )
+            if (startActivitySafely(webIntent, unlockIfNeeded = true)) {
+                return ToolResult(success = true, message = "Opening YouTube.")
             }
         }
 
-        return HardwareExecutionOutcome(
-            success = false,
-            tier = ExecutionTier.STANDARD_API,
-            message = "Couldn't find $raw installed."
-        )
+        return ToolResult(success = false, message = "Couldn't find $raw installed.")
+    }
+
+    private fun selectLaunchContext(): Context {
+        return WakeScreenActivity.activeInstance
+            ?: HeyIqAccessibilityService.instance
+            ?: WakeForegroundService.activeInstance
+            ?: context
+    }
+
+    /**
+     * Dispatches startActivity() on Dispatchers.Main using the highest-privilege BAL-exempt context:
+     * active WakeScreenActivity -> HeyIqAccessibilityService -> WakeForegroundService -> appContext.
+     */
+    private suspend fun startActivitySafely(intent: Intent, unlockIfNeeded: Boolean): Boolean {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return withContext(Dispatchers.Main) {
+            val wakeActivity = WakeScreenActivity.activeInstance
+            val launchContext = selectLaunchContext()
+            Log.d(
+                EXEC_TAG,
+                "Launching pkg=${intent.`package` ?: intent.component?.packageName} " +
+                    "component=${intent.component} via=${launchContext.javaClass.simpleName}"
+            )
+
+            if (unlockIfNeeded && wakeActivity != null) {
+                val km = wakeActivity.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                if (km?.isKeyguardLocked == true) {
+                    wakeActivity.runAfterUnlock {
+                        runCatching {
+                            wakeActivity.startActivity(intent)
+                        }.onFailure { err ->
+                            Log.e(EXEC_TAG, "Deferred startActivity failed after unlock", err)
+                        }
+                    }
+                    return@withContext true
+                }
+            }
+
+            runCatching {
+                launchContext.startActivity(intent)
+                true
+            }.getOrElse { err ->
+                Log.e(EXEC_TAG, "startActivity failed via ${launchContext.javaClass.simpleName}", err)
+                false
+            }
+        }
     }
 
     fun launchAppByPackage(
@@ -628,6 +784,8 @@ class SystemControlExecutor(
     )
 
     companion object {
+        private const val EXEC_TAG = "HeyIQ_Exec"
+
         private val APP_ALIASES = mapOf(
             "yt" to "youtube",
             "you tube" to "youtube",
@@ -660,6 +818,8 @@ class SystemControlExecutor(
             "gmail" to listOf("com.google.android.gm"),
             "maps" to listOf("com.google.android.apps.maps"),
             "google play store" to listOf("com.android.vending"),
+            "gallery" to listOf("com.sec.android.gallery3d", "com.google.android.apps.photos", "com.vivo.gallery"),
+            "calendar" to listOf("com.samsung.android.calendar", "com.google.android.calendar"),
             "camera" to listOf(
                 "com.sec.android.app.camera",
                 "com.android.camera",

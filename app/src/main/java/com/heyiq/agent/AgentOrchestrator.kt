@@ -160,7 +160,7 @@ class AgentOrchestrator(
         _pillState.value = PillUiState(
             mode = PillVisualMode.EXECUTING,
             headline = "Hey iQ",
-            detail = command.take(56).ifBlank { "Working on it..." },
+            detail = "Thinking...",
             isAwakeBarVisible = true,
             isTypingMode = false
         )
@@ -326,6 +326,6 @@ class AgentOrchestrator(
 
     companion object {
         private const val AUTO_COLLAPSE_DELAY_MS = 4_500L
-        private const val AUTO_CLOSE_VISUAL_BEAT_MS = 1_200L
+        private const val AUTO_CLOSE_VISUAL_BEAT_MS = 500L
     }
 }
